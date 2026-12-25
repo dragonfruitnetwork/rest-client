@@ -255,24 +255,24 @@ namespace DragonFruit.Data
             {
                 int read;
 
-                var loopCount = 0;
                 var totalRead = 0L;
+                var lastReported = 0L;
 
-                // 0.5% of the total length or 250kb progress increments
-                // get the number of read/write cycles to do before reporting progress
-                var copies = (int)Math.Ceiling((totalLength / 200 ?? 2.5e+5) / buffer.Length);
+                // 0.5% of the total length or 250kb progress increments if no length given
+                // each interval increments by at least one byte
+                var reportInterval = Math.Max(totalLength / 200 ?? 250_000L, 1L);
 
                 void UpdateProgress()
                 {
                     totalRead += read;
 
-                    if (++loopCount % copies != 0)
+                    if (totalRead - lastReported < reportInterval)
                     {
                         return;
                     }
 
                     progress?.Report((totalRead, totalLength));
-                    loopCount = 0;
+                    lastReported = totalRead;
                 }
 
 #if NETSTANDARD2_0
@@ -293,6 +293,12 @@ namespace DragonFruit.Data
                     UpdateProgress();
                 }
 #endif
+
+                // ensure the final position is always reported
+                if (lastReported != totalRead)
+                {
+                    progress?.Report((totalRead, totalLength));
+                }
 
                 // flush stream contents before truncating or copying
                 await destinationStream.FlushAsync(cancellationToken).ConfigureAwait(false);
