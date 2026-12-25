@@ -8,6 +8,7 @@ using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Text;
 using DragonFruit.Data.Converters;
 using DragonFruit.Data.Requests;
 using DragonFruit.Data.Roslyn.Entities;
@@ -54,10 +55,21 @@ namespace DragonFruit.Data.Roslyn
 
             var httpContentSymbol = compilation.GetTypeByMetadataName(typeof(HttpContent).FullName);
 
+            // each partial declaration is returned (dedupe on type symbol)...
+            var processedClasses = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+
+            // and same-name classes in different namespaces can conflict (create hint name and discriminate on that)
+            var usedHintNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var classDeclaration in requestClasses.Distinct())
             {
                 var model = compilation.GetSemanticModel(classDeclaration.SyntaxTree, true);
                 var classSymbol = model.GetDeclaredSymbol(classDeclaration)!;
+
+                if (!processedClasses.Add(classSymbol))
+                {
+                    continue;
+                }
 
                 var metadata = GetRequestSymbolMetadata(compilation, classSymbol);
 
@@ -75,8 +87,38 @@ namespace DragonFruit.Data.Roslyn
                 }
 
                 var requireNewKeyword = WillHideOtherMembers(classSymbol, compilation.GetTypeByMetadataName(typeof(ApiRequest).FullName));
-                context.AddSource($"{classSymbol.Name}.dragonfruit.g.cs", ApiRequestSourceBuilder.Build(classSymbol, metadata, requestBodyType, requireNewKeyword));
+                context.AddSource(GetUniqueHintName(classSymbol, usedHintNames), ApiRequestSourceBuilder.Build(classSymbol, metadata, requestBodyType, requireNewKeyword));
             }
+        }
+
+        /// <summary>
+        /// Creates a hint name from the namespace and metadata name of the class (which includes generic arity),
+        /// so classes sharing a name across namespaces or with differing type parameters don't collide.
+        /// </summary>
+        private static string GetUniqueHintName(INamedTypeSymbol classSymbol, HashSet<string> usedHintNames)
+        {
+            var qualifiedName = classSymbol.ContainingNamespace.IsGlobalNamespace
+                ? classSymbol.MetadataName
+                : $"{classSymbol.ContainingNamespace.ToDisplayString()}.{classSymbol.MetadataName}";
+
+            // only a limited set of characters are permitted in hint names
+            var nameBuilder = new StringBuilder(qualifiedName.Length);
+
+            foreach (var character in qualifiedName)
+            {
+                nameBuilder.Append(char.IsLetterOrDigit(character) || character is '.' or '_' or '-' ? character : '_');
+            }
+
+            var baseName = nameBuilder.ToString();
+            var hintName = $"{baseName}.dragonfruit.g.cs";
+
+            // sanitising and case-insensitivity can still produce duplicates (i.e. Request and request)
+            for (var suffix = 2; !usedHintNames.Add(hintName); suffix++)
+            {
+                hintName = $"{baseName}_{suffix}.dragonfruit.g.cs";
+            }
+
+            return hintName;
         }
 
         private static ClassDeclarationSyntax GetSemanticTarget(GeneratorSyntaxContext context)
