@@ -265,12 +265,6 @@ namespace DragonFruit.Data.Roslyn
                         continue;
                     }
 
-                    // only allow public, protected and protected internal properties
-                    if (candidate.DeclaredAccessibility is Accessibility.Private or Accessibility.Internal)
-                    {
-                        continue;
-                    }
-
                     var returnType = candidate switch
                     {
                         IPropertySymbol propertySymbol => propertySymbol.Type,
@@ -288,19 +282,14 @@ namespace DragonFruit.Data.Roslyn
                     // check if property and has a getter
                     var candidateMethod = candidate switch
                     {
-                        IPropertySymbol propertySymbol => propertySymbol.GetMethod,
+                        IPropertySymbol propertySymbol => FindGetter(propertySymbol),
                         IMethodSymbol methodSymbol => methodSymbol,
 
                         _ => throw new NotSupportedException()
                     };
 
-                    if (candidateMethod == null)
-                    {
-                        continue;
-                    }
-
-                    // inherited properties that are private or internal are ignored
-                    if (depth > 0 && candidateMethod.DeclaredAccessibility is Accessibility.Private or Accessibility.Internal)
+                    // the generated code is part of the request class, so it can use anything the class itself is able to (including its own private members)
+                    if (candidateMethod == null || !IsAccessibleFrom(compilation, symbol, candidate, candidateMethod))
                     {
                         continue;
                     }
@@ -396,6 +385,39 @@ namespace DragonFruit.Data.Roslyn
             }
 
             return metadata;
+        }
+
+        /// <summary>
+        /// Gets the getter of a property, checking the properties it overrides if it doesn't declare one itself
+        /// </summary>
+        internal static IMethodSymbol FindGetter(IPropertySymbol property)
+        {
+            while (property != null)
+            {
+                if (property.GetMethod != null)
+                {
+                    return property.GetMethod;
+                }
+
+                property = property.OverriddenProperty;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Determines whether code inside a request class is able to read a member (and the method providing its value)
+        /// </summary>
+        /// <param name="compilation">The current compilation</param>
+        /// <param name="requestType">The request class the member would be read from</param>
+        /// <param name="member">The property or method to check</param>
+        /// <param name="valueMethod">The getter of the property, or the method itself</param>
+        internal static bool IsAccessibleFrom(Compilation compilation, INamedTypeSymbol requestType, ISymbol member, IMethodSymbol valueMethod)
+        {
+            // instance members are read through "this", which affects whether protected members can be used
+            var throughType = member.IsStatic ? null : requestType;
+
+            return compilation.IsSymbolAccessibleWithin(member, requestType, throughType) && compilation.IsSymbolAccessibleWithin(valueMethod, requestType, throughType);
         }
 
         /// <summary>

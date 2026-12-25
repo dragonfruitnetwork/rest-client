@@ -47,14 +47,21 @@ namespace DragonFruit.Data.Roslyn.Tests
                 }
             },
             {
-                // DA0005: property or method is inaccessible
+                // DA0005: property or method can't be read by the classes deriving from an abstract request
                 "DA0005.cs", new[]
                 {
                     // private getter with public setter
-                    DiagnosticResult.CompilerWarning(ApiRequestAnalyzer.PropertyOrMethodInaccessibleRule.Id).WithSpan(11, 19, 11, 28).WithArguments("Parameter"),
+                    DiagnosticResult.CompilerWarning(ApiRequestAnalyzer.PropertyOrMethodInaccessibleRule.Id).WithSpan(9, 19, 9, 28).WithArguments("Parameter"),
 
                     // private method
-                    DiagnosticResult.CompilerWarning(ApiRequestAnalyzer.PropertyOrMethodInaccessibleRule.Id).WithSpan(14, 18, 14, 32).WithArguments("IsParameterSet"),
+                    DiagnosticResult.CompilerWarning(ApiRequestAnalyzer.PropertyOrMethodInaccessibleRule.Id).WithSpan(12, 18, 12, 32).WithArguments("IsParameterSet"),
+                }
+            },
+            {
+                // DA0005: inherited member can't be read by the request (and isn't reported on the class declaring it, which can)
+                "DA0005.Inherited.cs", new[]
+                {
+                    DiagnosticResult.CompilerWarning(ApiRequestAnalyzer.PropertyOrMethodInaccessibleRule.Id).WithSpan(13, 22, 13, 36).WithArguments("DA0005_Base.Secret")
                 }
             },
             {

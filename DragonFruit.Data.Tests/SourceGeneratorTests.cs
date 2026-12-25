@@ -93,6 +93,49 @@ namespace DragonFruit.Data.Tests
             Assert.Equal(GetSortedQueryParameters(reflectionMessage), GetSortedQueryParameters(sourceGenMessage));
         }
 
+        [Fact]
+        public void BuildRequest_PrivateAndInternalMembers_IncludesEachValue()
+        {
+            var request = new PrivateMemberRequest();
+            string[] expected = ["internal_property=3", "private_getter=2", "private_method=4", "private_property=1"];
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.Equal(expected, GetSortedQueryParameters(message));
+        }
+
+        [Fact]
+        public void BuildRequest_PrivateAndInternalMembers_MatchesReflectionBuilder()
+        {
+            var request = new PrivateMemberRequest();
+
+            using var sourceGenMessage = ((IRequestBuilder)request).BuildRequest(null);
+            using var reflectionMessage = ReflectionRequestMessageBuilder.CreateHttpRequestMessage(request, null);
+
+            Assert.Equal(GetSortedQueryParameters(reflectionMessage), GetSortedQueryParameters(sourceGenMessage));
+        }
+
+        [Fact]
+        public void BuildRequest_PrivateMemberDeclaredByBaseClass_ExcludesValue()
+        {
+            var request = new PrivateMemberDerivedRequest();
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.Equal("?base_protected=visible", message.RequestUri!.Query);
+        }
+
+        [Fact]
+        public void BuildRequest_PrivateMemberDeclaredByOwnClass_IncludesValue()
+        {
+            var request = new PrivateMemberBaseRequest();
+            string[] expected = ["base_private=hidden", "base_protected=visible"];
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.Equal(expected, GetSortedQueryParameters(message));
+        }
+
         private static string[] GetSortedQueryParameters(HttpRequestMessage message)
         {
             var parameters = message.RequestUri!.Query.TrimStart('?').Split('&');

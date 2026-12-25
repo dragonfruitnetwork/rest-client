@@ -21,7 +21,8 @@ Because the source generator writes code that is written at compile time, additi
 - Classes must be marked with the `partial` keyword
 - Classes must not be nested within another class
 - Classes must not be file-local (`file class`). These can't be extended by generated code, so their requests are built using reflection instead (reported as `DA0008`)
-- Members cannot be marked as `private` or `internal` (only `public` and `protected` and `internal protected` are allowed)
+- Members must be readable by the request class they're sent with. A class can use its own `private` and `internal` members, but not `private` members (or members with a `private` getter) declared by a class it derives from.
+- Members must be properties or methods that can be read without arguments. Indexers and generic methods are ignored
 
 Additionally, if a library uses the source generator, it must be added to all consumers unless all requests are `sealed`.
 This is due to how the source generator works in combination with how DragonFruit.Data prioritises source-generated request builders.
