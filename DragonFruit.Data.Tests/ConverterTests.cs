@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using DragonFruit.Data.Converters;
@@ -84,6 +85,121 @@ namespace DragonFruit.Data.Tests
 
             builder.Length--; // remove the trailing &
             Assert.Equal("user=test&user_id=494c0d6dad004a9d8c2d8f086c674a81&last_login=2020-01-01T00%3A00%3A00Z", builder.ToString());
+        }
+
+        [Theory]
+        [InlineData(EnumerableOption.Concatenated, "property=a,b")]
+        [InlineData(EnumerableOption.Recursive, "property=a&property=b")]
+        [InlineData(EnumerableOption.Unordered, "property[]=a&property[]=b")]
+        [InlineData(EnumerableOption.Indexed, "property[0]=a&property[1]=b")]
+        public void WriteEnumerable_NullElement_SkipsElement(EnumerableOption mode, string expected)
+        {
+            var builder = new StringBuilder();
+            string[] values = ["a", null, "b"];
+
+            EnumerableConverter.WriteEnumerable(builder, values, mode, DefaultParameterName, null);
+
+            Assert.Equal($"{expected}&", builder.ToString());
+        }
+
+        [Fact]
+        public void WriteEnumerable_NullCollection_WritesNothing()
+        {
+            var builder = new StringBuilder();
+
+            EnumerableConverter.WriteEnumerable(builder, null, EnumerableOption.Recursive, DefaultParameterName, null);
+
+            Assert.Equal(string.Empty, builder.ToString());
+        }
+
+        [Fact]
+        public void WriteEnumerable_ValueWithReservedCharacters_EscapesValue()
+        {
+            var builder = new StringBuilder();
+            string[] values = ["a b&c"];
+
+            EnumerableConverter.WriteEnumerable(builder, values, EnumerableOption.Recursive, DefaultParameterName, null);
+
+            Assert.Equal("property=a%20b%26c&", builder.ToString());
+        }
+
+        [Fact]
+        public void WriteEnumerable_NonInvariantCulture_FormatsValuesUsingInvariantCulture()
+        {
+            var builder = new StringBuilder();
+            double[] values = [1.5, 2.25];
+            var originalCulture = CultureInfo.CurrentCulture;
+
+            try
+            {
+                // german uses a comma as the decimal separator
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+                EnumerableConverter.WriteEnumerable(builder, values, EnumerableOption.Concatenated, DefaultParameterName, ";");
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = originalCulture;
+            }
+
+            Assert.Equal("property=1.5;2.25&", builder.ToString());
+        }
+
+        [Theory]
+        [InlineData(EnumerableOption.Concatenated)]
+        [InlineData(EnumerableOption.Recursive)]
+        [InlineData(EnumerableOption.Unordered)]
+        [InlineData(EnumerableOption.Indexed)]
+        public void GetPairs_ValueWithReservedCharacters_ReturnsValueUnescaped(EnumerableOption mode)
+        {
+            string[] values = ["a b"];
+
+            var pair = EnumerableConverter.GetPairs(values, mode, DefaultParameterName, null).Single();
+
+            Assert.Equal("a b", pair.Value);
+        }
+
+        [Fact]
+        public void GetPairs_NullElementInIndexedMode_KeepsIndexesContiguous()
+        {
+            string[] values = ["a", null, "b"];
+            string[] expectedKeys = ["property[0]", "property[1]"];
+
+            var keys = EnumerableConverter.GetPairs(values, EnumerableOption.Indexed, DefaultParameterName, null).Select(x => x.Key);
+
+            Assert.Equal(expectedKeys, keys);
+        }
+
+        [Fact]
+        public void WriteKeyValuePairs_NullValue_SkipsPair()
+        {
+            var builder = new StringBuilder();
+            var pairs = new Dictionary<string, string>
+            {
+                ["first"] = "1",
+                ["missing"] = null,
+                ["last"] = "2"
+            };
+
+            KeyValuePairConverter.WriteKeyValuePairs(builder, pairs);
+
+            Assert.Equal("first=1&last=2&", builder.ToString());
+        }
+
+        [Theory]
+        [InlineData("a&b", "a%26b")]
+        [InlineData("a=b", "a%3Db")]
+        [InlineData("a b", "a%20b")]
+        [InlineData("a+b", "a%2Bb")]
+        [InlineData("filter[status]", "filter[status]")]
+        [InlineData("already%20encoded", "already%20encoded")]
+        public void WriteKeyValuePairs_Key_EscapesOnlyCharactersThatBreakThePair(string key, string expectedKey)
+        {
+            var builder = new StringBuilder();
+            var pairs = new Dictionary<string, string> { [key] = "value" };
+
+            KeyValuePairConverter.WriteKeyValuePairs(builder, pairs);
+
+            Assert.Equal($"{expectedKey}=value&", builder.ToString());
         }
 
         [Theory]

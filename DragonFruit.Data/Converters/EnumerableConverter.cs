@@ -4,7 +4,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Linq;
+using System.Globalization;
 using System.Text;
 using DragonFruit.Data.Requests;
 
@@ -25,13 +25,21 @@ namespace DragonFruit.Data.Converters
         /// <param name="separator">The separator to use, if required.</param>
         public static void WriteEnumerable(StringBuilder destination, IEnumerable source, EnumerableOption? mode, string parameterName, string separator)
         {
+            if (source == null)
+            {
+                return;
+            }
+
             switch (mode ?? DefaultOption)
             {
                 case EnumerableOption.Recursive:
                 {
                     foreach (var item in source)
                     {
-                        destination.Append($"{parameterName}={Uri.EscapeDataString(item.ToString())}&");
+                        if (item != null)
+                        {
+                            destination.Append($"{parameterName}={Uri.EscapeDataString(FormatElement(item))}&");
+                        }
                     }
 
                     break;
@@ -39,11 +47,15 @@ namespace DragonFruit.Data.Converters
 
                 case EnumerableOption.Indexed:
                 {
+                    // null elements are skipped without consuming an index
                     var counter = 0;
 
                     foreach (var item in source)
                     {
-                        destination.AppendFormat("{0}[{1}]={2}&", parameterName, counter++, Uri.EscapeDataString(item.ToString()));
+                        if (item != null)
+                        {
+                            destination.Append($"{parameterName}[{counter++}]={Uri.EscapeDataString(FormatElement(item))}&");
+                        }
                     }
 
                     break;
@@ -53,7 +65,10 @@ namespace DragonFruit.Data.Converters
                 {
                     foreach (var item in source)
                     {
-                        destination.AppendFormat("{0}[]={1}&", parameterName, Uri.EscapeDataString(item.ToString()));
+                        if (item != null)
+                        {
+                            destination.Append($"{parameterName}[]={Uri.EscapeDataString(FormatElement(item))}&");
+                        }
                     }
 
                     break;
@@ -61,7 +76,26 @@ namespace DragonFruit.Data.Converters
 
                 default:
                 {
-                    destination.AppendFormat("{0}={1}&", parameterName, string.Join(separator ?? DefaultSeparator, source.Cast<object>().Select(x => Uri.EscapeDataString(x.ToString()))));
+                    var hasValue = false;
+                    destination.Append(parameterName).Append('=');
+
+                    foreach (var item in source)
+                    {
+                        if (item == null)
+                        {
+                            continue;
+                        }
+
+                        if (hasValue)
+                        {
+                            destination.Append(separator ?? DefaultSeparator);
+                        }
+
+                        destination.Append(Uri.EscapeDataString(FormatElement(item)));
+                        hasValue = true;
+                    }
+
+                    destination.Append('&');
                     break;
                 }
             }
@@ -74,15 +108,26 @@ namespace DragonFruit.Data.Converters
         /// <param name="mode">The <see cref="EnumerableOption"/> to use</param>
         /// <param name="parameterName">The name of the parameter to use</param>
         /// <param name="separator">The separator to use, if <see cref="mode"/> is set to Concatenated</param>
+        /// <remarks>
+        /// Values are returned as-is (not percent-encoded), as they're used in places where encoding doesn't apply (i.e. headers and multipart forms)
+        /// </remarks>
         public static IEnumerable<KeyValuePair<string, string>> GetPairs(IEnumerable source, EnumerableOption? mode, string parameterName, string separator)
         {
+            if (source == null)
+            {
+                yield break;
+            }
+
             switch (mode ?? DefaultOption)
             {
                 case EnumerableOption.Recursive:
                 {
                     foreach (var item in source)
                     {
-                        yield return new KeyValuePair<string, string>(parameterName, Uri.EscapeDataString(item.ToString()));
+                        if (item != null)
+                        {
+                            yield return new KeyValuePair<string, string>(parameterName, FormatElement(item));
+                        }
                     }
 
                     break;
@@ -90,11 +135,15 @@ namespace DragonFruit.Data.Converters
 
                 case EnumerableOption.Indexed:
                 {
+                    // null elements are skipped without consuming an index
                     var counter = 0;
 
                     foreach (var item in source)
                     {
-                        yield return new KeyValuePair<string, string>($"{parameterName}[{counter++}]", Uri.EscapeDataString(item.ToString()));
+                        if (item != null)
+                        {
+                            yield return new KeyValuePair<string, string>($"{parameterName}[{counter++.ToString(CultureInfo.InvariantCulture)}]", FormatElement(item));
+                        }
                     }
 
                     break;
@@ -104,7 +153,10 @@ namespace DragonFruit.Data.Converters
                 {
                     foreach (var item in source)
                     {
-                        yield return new KeyValuePair<string, string>($"{parameterName}[]", Uri.EscapeDataString(item.ToString()));
+                        if (item != null)
+                        {
+                            yield return new KeyValuePair<string, string>($"{parameterName}[]", FormatElement(item));
+                        }
                     }
 
                     break;
@@ -112,11 +164,32 @@ namespace DragonFruit.Data.Converters
 
                 default:
                 {
-                    yield return new KeyValuePair<string, string>(parameterName, string.Join(separator ?? DefaultSeparator, source.Cast<object>().Select(x => Uri.EscapeDataString(x.ToString()))));
+                    var joinedValues = new StringBuilder();
 
+                    foreach (var item in source)
+                    {
+                        if (item == null)
+                        {
+                            continue;
+                        }
+
+                        if (joinedValues.Length > 0)
+                        {
+                            joinedValues.Append(separator ?? DefaultSeparator);
+                        }
+
+                        joinedValues.Append(FormatElement(item));
+                    }
+
+                    yield return new KeyValuePair<string, string>(parameterName, joinedValues.ToString());
                     break;
                 }
             }
+        }
+
+        private static string FormatElement(object item)
+        {
+            return Convert.ToString(item, CultureInfo.InvariantCulture) ?? string.Empty;
         }
     }
 }
