@@ -1,5 +1,5 @@
+using System;
 using System.IO;
-using System.Linq;
 using System.Threading.Tasks;
 using DragonFruit.Data.Roslyn.Fixes;
 using Microsoft.CodeAnalysis.CSharp.Testing;
@@ -10,12 +10,7 @@ namespace DragonFruit.Data.Roslyn.Tests
 {
     public class ApiRequestAnalyzerTests
     {
-        private readonly string _testDataPath;
-
-        public ApiRequestAnalyzerTests()
-        {
-            _testDataPath = Path.Combine(GetSolutionRoot(), "DragonFruit.Data.Roslyn.Tests", "_TestData");
-        }
+        private readonly string _testDataPath = Path.Combine(AppContext.BaseDirectory, "_TestData");
 
         [Fact]
         public async Task TestNonPartialClassDetectionAndFix()
@@ -105,18 +100,6 @@ namespace DragonFruit.Data.Roslyn.Tests
             }
 
             await test.RunAsync();
-        }
-
-        private static string GetSolutionRoot()
-        {
-            var currentDirectory = Directory.GetCurrentDirectory();
-
-            while (Directory.EnumerateFiles(currentDirectory).All(x => Path.GetFileName(x) != "DragonFruit.Data.sln"))
-            {
-                currentDirectory = Path.Combine(currentDirectory, "..");
-            }
-
-            return Path.GetFullPath(currentDirectory);
         }
     }
 }

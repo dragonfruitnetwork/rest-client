@@ -18,7 +18,7 @@
     </ItemGroup>
 
     <ItemGroup>
-        <None Remove="_TestData\**" />
+        <None Include="_TestData\*.cs" CopyToOutputDirectory="PreserveNewest" />
         <Compile Remove="_TestData\**"/>
         <EmbeddedResource Remove="_TestData\**" />
     </ItemGroup>
