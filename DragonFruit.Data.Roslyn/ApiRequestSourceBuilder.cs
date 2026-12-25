@@ -133,7 +133,7 @@ internal static class ApiRequestSourceBuilder
                         {
                             // use .Value for nullable enums to unwrap the Nullable<T>
                             var enumAccessor = symbol.Nullable ? $"{symbol.Accessor}.Value" : symbol.Accessor;
-                            var line = $"global::System.Net.Http.StringContent(global::DragonFruit.Data.Converters.EnumConverter.GetEnumValue({enumAccessor}, global::DragonFruit.Data.Requests.EnumOption.{enumSymbol.EnumOption})), \"{symbol.ParameterName};\");";
+                            var line = $"multipartContent.Add(new global::System.Net.Http.StringContent(global::DragonFruit.Data.Converters.EnumConverter.GetEnumValue({enumAccessor}, global::DragonFruit.Data.Requests.EnumOption.{enumSymbol.EnumOption})), \"{symbol.ParameterName}\");";
 
                             if (symbol.Nullable)
                             {
@@ -155,7 +155,7 @@ internal static class ApiRequestSourceBuilder
                             }
 
                             var enumerableBlock = new ForEachBuilder()
-                                                  .SetLoopHeader($"var item in global::DragonFruit.Data.Converters.EnumerableConverter.GetPairs({symbol.Accessor}, global::DragonFruit.Data.Requests.EnumerableOption.{enumerableSymbol.EnumerableOption})")
+                                                  .SetLoopHeader($"var item in global::DragonFruit.Data.Converters.EnumerableConverter.GetPairs({symbol.Accessor}, global::DragonFruit.Data.Requests.EnumerableOption.{enumerableSymbol.EnumerableOption}, \"{symbol.ParameterName}\", \"{enumerableSymbol.Separator}\")")
                                                   .AddCode("multipartContent.Add(new global::System.Net.Http.StringContent(item.Value), item.Key);");
 
                             methodBodyBuilder.AddCode(new IfBuilder().SetCondition($"{symbol.Accessor} != null").AddCode(enumerableBlock));
@@ -174,7 +174,8 @@ internal static class ApiRequestSourceBuilder
 
                         default:
                         {
-                            var line = $"multipartContent.Add(new global::System.Net.Http.StringContent({symbol.Accessor}), \"{symbol.ParameterName}\");";
+                            var value = symbol.ReturnType.SpecialType == SpecialType.System_String ? symbol.Accessor : $"{symbol.Accessor}.ToString()";
+                            var line = $"multipartContent.Add(new global::System.Net.Http.StringContent({value}), \"{symbol.ParameterName}\");";
 
                             if (symbol.Nullable)
                             {
