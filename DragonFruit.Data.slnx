@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/Serializers/">
+    <Project Path="DragonFruit.Data.Serializers.Html/DragonFruit.Data.Serializers.Html.csproj" />
+    <Project Path="DragonFruit.Data.Serializers.Newtonsoft/DragonFruit.Data.Serializers.Newtonsoft.csproj" />
+  </Folder>
+  <Folder Name="/Solution Items/">
+    <File Path="license.md" />
+    <File Path="readme.md" />
+    <File Path="res/DragonFruit.Data.Nuget.props" />
+  </Folder>
+  <Project Path="DragonFruit.Data.Roslyn.Tests/DragonFruit.Data.Roslyn.Tests.csproj" />
+  <Project Path="DragonFruit.Data.Roslyn/DragonFruit.Data.Roslyn.csproj" />
+  <Project Path="DragonFruit.Data.Tests/DragonFruit.Data.Tests.csproj" />
+  <Project Path="DragonFruit.Data/DragonFruit.Data.csproj" />
+</Solution>

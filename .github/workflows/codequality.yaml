@@ -33,7 +33,7 @@ jobs:
       run: dotnet restore
 
     - name: InspectCode
-      run: dotnet jb inspectcode DragonFruit.Data.sln --output=inspectcodereport.sarif --cachesDir=inspectcode --severity=WARNING --no-build
+      run: dotnet jb inspectcode DragonFruit.Data.slnx --settings=DragonFruit.Data.sln.DotSettings --output=inspectcodereport.sarif --cachesDir=inspectcode --severity=WARNING --no-build
 
     - name: Publish report
       run: cat inspectcodereport.sarif | reviewdog -f=sarif -reporter=github-pr-check -diff="git diff"
