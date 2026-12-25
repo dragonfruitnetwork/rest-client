@@ -4,6 +4,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -20,8 +21,8 @@ namespace DragonFruit.Data.Converters
         public static HttpRequestMessage CreateHttpRequestMessage(ApiRequest request, SerializerResolver serializers)
         {
             var requestType = request.GetType();
-            var requestProperties = requestType.GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.FlattenHierarchy);
-            var requestParams = requestProperties.Select(GetPropertyInfo).Where(x => x != null).ToLookup(x => x.Value.ParameterType, x => (PropertyName: x.Value.ParameterName, x.Value.Accessor));
+            var requestMembers = GetRequestMembers(requestType);
+            var requestParams = requestMembers.Select(GetParameterInfo).Where(x => x != null).ToLookup(x => x.Value.ParameterType, x => (PropertyName: x.Value.ParameterName, x.Value.Accessor));
 
             var requestUri = new StringBuilder(request.RequestPath);
 
@@ -51,25 +52,26 @@ namespace DragonFruit.Data.Converters
                 WriteHeaderProperty(requestMessage.Headers, headerParameter.PropertyName, headerParameter.Accessor, request);
             }
 
-            // check if there are any form params, if not, then check for a body property
-            if (!requestParams[ParameterType.Form].Any())
+            // a body takes priority over form parameters (matching source-generated requests)
+            var bodyMember = requestMembers.FirstOrDefault(x => x.Member.GetCustomAttribute<RequestBodyAttribute>() != null);
+
+            if (bodyMember != null)
             {
-                var bodyProperty = requestProperties.FirstOrDefault(x => x.GetCustomAttribute<RequestBodyAttribute>() != null);
+                var bodyContent = bodyMember.GetValue(request);
 
-                if (bodyProperty != null)
+                requestMessage.Content = bodyContent switch
                 {
-                    var bodyContent = bodyProperty.GetValue(request);
-                    requestMessage.Content = bodyContent switch
-                    {
-                        HttpContent httpContent => httpContent,
-                        Stream stream => new StreamContent(stream),
-                        byte[] byteArray => new ByteArrayContent(byteArray),
+                    // a missing body is sent as no content, not passed to the serializer
+                    null => null,
 
-                        _ => serializers.Resolve(bodyProperty.PropertyType, DataDirection.Out).Serialize(bodyContent)
-                    };
-                }
+                    HttpContent httpContent => httpContent,
+                    Stream stream => new StreamContent(stream),
+                    byte[] byteArray => new ByteArrayContent(byteArray),
+
+                    _ => serializers.Resolve(bodyMember.ValueType, DataDirection.Out).Serialize(bodyContent)
+                };
             }
-            else
+            else if (requestParams[ParameterType.Form].Any())
             {
                 switch (requestType.GetCustomAttribute<FormBodyTypeAttribute>()?.BodyType ?? FormBodyType.UriEncoded)
                 {
@@ -113,7 +115,7 @@ namespace DragonFruit.Data.Converters
             return requestMessage;
         }
 
-        private static void WriteUriProperty(StringBuilder destination, string parameterName, PropertyInfo accessor, object source)
+        private static void WriteUriProperty(StringBuilder destination, string parameterName, RequestMember accessor, object source)
         {
             var propertyValue = accessor.GetValue(source);
 
@@ -122,9 +124,9 @@ namespace DragonFruit.Data.Converters
                 return;
             }
 
-            if (IsEnumType(accessor.PropertyType))
+            if (IsEnumType(accessor.ValueType))
             {
-                var options = accessor.GetCustomAttribute<EnumOptionsAttribute>()?.Options ?? EnumOption.None;
+                var options = accessor.Member.GetCustomAttribute<EnumOptionsAttribute>()?.Options ?? EnumOption.None;
                 EnumConverter.WriteEnum(destination, (Enum)propertyValue, options, parameterName);
 
                 return;
@@ -143,19 +145,19 @@ namespace DragonFruit.Data.Converters
                 // any enumerable
                 case IEnumerable enumerable:
                 {
-                    var options = accessor.GetCustomAttribute<EnumerableOptionsAttribute>();
+                    var options = accessor.Member.GetCustomAttribute<EnumerableOptionsAttribute>();
                     EnumerableConverter.WriteEnumerable(destination, enumerable, options?.Options, parameterName, options?.Separator);
                     break;
                 }
 
                 // default handling
                 default:
-                    destination.Append($"{parameterName}={Uri.EscapeDataString(propertyValue.ToString())}&");
+                    destination.Append(parameterName).Append('=').Append(Uri.EscapeDataString(FormatValue(propertyValue))).Append('&');
                     break;
             }
         }
 
-        private static void WriteHeaderProperty(HttpHeaders collection, string parameterName, PropertyInfo accessor, object source)
+        private static void WriteHeaderProperty(HttpHeaders collection, string parameterName, RequestMember accessor, object source)
         {
             var propertyValue = accessor.GetValue(source);
 
@@ -164,9 +166,9 @@ namespace DragonFruit.Data.Converters
                 return;
             }
 
-            if (IsEnumType(accessor.PropertyType))
+            if (IsEnumType(accessor.ValueType))
             {
-                var options = accessor.GetCustomAttribute<EnumOptionsAttribute>()?.Options ?? EnumOption.None;
+                var options = accessor.Member.GetCustomAttribute<EnumOptionsAttribute>()?.Options ?? EnumOption.None;
                 collection.Add(parameterName, EnumConverter.GetEnumValue((Enum)propertyValue, options));
                 return;
             }
@@ -188,9 +190,16 @@ namespace DragonFruit.Data.Converters
 
                 case IEnumerable enumerable:
                 {
-                    var options = accessor.GetCustomAttribute<EnumerableOptionsAttribute>();
+                    var options = accessor.Member.GetCustomAttribute<EnumerableOptionsAttribute>();
+                    var mode = options?.Options;
 
-                    foreach (var kvp in EnumerableConverter.GetPairs(enumerable, options?.Options, parameterName, options?.Separator))
+                    // header names can't contain brackets, so the modes that add them are sent as repeated headers instead
+                    if (mode is EnumerableOption.Indexed or EnumerableOption.Unordered)
+                    {
+                        mode = EnumerableOption.Recursive;
+                    }
+
+                    foreach (var kvp in EnumerableConverter.GetPairs(enumerable, mode, parameterName, options?.Separator))
                     {
                         collection.Add(kvp.Key, kvp.Value);
                     }
@@ -199,12 +208,12 @@ namespace DragonFruit.Data.Converters
                 }
 
                 default:
-                    collection.Add(parameterName, propertyValue.ToString());
+                    collection.Add(parameterName, FormatValue(propertyValue));
                     break;
             }
         }
 
-        private static void WriteMultipartProperty(MultipartFormDataContent multipartForm, string parameterName, PropertyInfo accessor, object source)
+        private static void WriteMultipartProperty(MultipartFormDataContent multipartForm, string parameterName, RequestMember accessor, object source)
         {
             var value = accessor.GetValue(source);
 
@@ -213,9 +222,9 @@ namespace DragonFruit.Data.Converters
                 return;
             }
 
-            if (IsEnumType(accessor.PropertyType))
+            if (IsEnumType(accessor.ValueType))
             {
-                var options = accessor.GetCustomAttribute<EnumOptionsAttribute>()?.Options ?? EnumOption.None;
+                var options = accessor.Member.GetCustomAttribute<EnumOptionsAttribute>()?.Options ?? EnumOption.None;
                 multipartForm.Add(new StringContent(EnumConverter.GetEnumValue((Enum)value, options)), parameterName);
             }
             else
@@ -237,7 +246,10 @@ namespace DragonFruit.Data.Converters
                     {
                         foreach (var kvp in dynamicPairs)
                         {
-                            multipartForm.Add(new StringContent(kvp.Value), kvp.Key);
+                            if (kvp.Value != null)
+                            {
+                                multipartForm.Add(new StringContent(kvp.Value), kvp.Key);
+                            }
                         }
 
                         break;
@@ -245,7 +257,7 @@ namespace DragonFruit.Data.Converters
 
                     case IEnumerable enumerable:
                     {
-                        var options = accessor.GetCustomAttribute<EnumerableOptionsAttribute>();
+                        var options = accessor.Member.GetCustomAttribute<EnumerableOptionsAttribute>();
 
                         foreach (var kvp in EnumerableConverter.GetPairs(enumerable, options?.Options, parameterName, options?.Separator))
                         {
@@ -256,32 +268,76 @@ namespace DragonFruit.Data.Converters
                     }
 
                     default:
-                        multipartForm.Add(new StringContent(value.ToString()), parameterName);
+                        multipartForm.Add(new StringContent(FormatValue(value)), parameterName);
                         break;
                 }
             }
         }
 
-        private static (ParameterType ParameterType, string ParameterName, PropertyInfo Accessor)? GetPropertyInfo(PropertyInfo property)
+        private static List<RequestMember> GetRequestMembers(Type requestType)
         {
-            var attribute = property.GetCustomAttribute<RequestParameterAttribute>();
+            const BindingFlags memberFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.FlattenHierarchy;
+
+            var members = new List<RequestMember>();
+
+            foreach (var property in requestType.GetProperties(memberFlags))
+            {
+                // properties that can't be read (and indexers, which need arguments) are unable to provide a value
+                if (property.CanRead && property.GetIndexParameters().Length == 0)
+                {
+                    members.Add(new RequestMember(property, property.PropertyType));
+                }
+            }
+
+            foreach (var method in requestType.GetMethods(memberFlags))
+            {
+                // only methods that can be called without any additional information are usable (special names exclude property accessors)
+                if (!method.IsSpecialName && !method.IsGenericMethodDefinition && method.ReturnType != typeof(void) && method.GetParameters().Length == 0)
+                {
+                    members.Add(new RequestMember(method, method.ReturnType));
+                }
+            }
+
+            return members;
+        }
+
+        private static (ParameterType ParameterType, string ParameterName, RequestMember Accessor)? GetParameterInfo(RequestMember member)
+        {
+            var attribute = member.Member.GetCustomAttribute<RequestParameterAttribute>();
 
             if (attribute != null)
             {
-                return (attribute.ParameterType, attribute.Name ?? property.Name, property);
+                return (attribute.ParameterType, attribute.Name ?? member.Member.Name, member);
             }
 
             return null;
         }
 
-        /// <summary>
-        /// Checks if a type is an enum or a nullable enum.
-        /// </summary>
-        /// <param name="type">The type to check</param>
-        /// <returns><c>true</c> if the type is an enum or <see cref="Nullable{T}"/> where T is an enum</returns>
+        private static string FormatValue(object value)
+        {
+            return Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+        }
+
         private static bool IsEnumType(Type type)
         {
             return type.IsEnum || (Nullable.GetUnderlyingType(type)?.IsEnum ?? false);
+        }
+
+        /// <summary>
+        /// A property or parameterless method that provides a value to a request
+        /// </summary>
+        private sealed class RequestMember(MemberInfo member, Type valueType)
+        {
+            public MemberInfo Member { get; } = member;
+            public Type ValueType { get; } = valueType;
+
+            public object? GetValue(object source) => Member switch
+            {
+                PropertyInfo property => property.GetValue(source),
+                MethodInfo method => method.Invoke(source, null),
+
+                _ => null
+            };
         }
     }
 }
