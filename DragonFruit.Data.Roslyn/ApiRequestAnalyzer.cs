@@ -21,9 +21,19 @@ namespace DragonFruit.Data.Roslyn
         public static readonly DiagnosticDescriptor MethodReturnsVoidRule = new("DA0006", "Method returns void", "Method '{0}' used to provide request values returns void", "Design", DiagnosticSeverity.Error, isEnabledByDefault: true);
         public static readonly DiagnosticDescriptor MethodHasParametersRule = new("DA0007", "Method has parameters", "Method '{0}' used to provide request values takes arguments", "Design", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
-        public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(PartialClassRule, NestedClassNotAllowedRule,
-            PropertyNoGetterRule, PropertyOrMethodNotInApiRequestRule, PropertyOrMethodInaccessibleRule,
-            MethodReturnsVoidRule, MethodHasParametersRule);
+        public static readonly DiagnosticDescriptor FileLocalClassRule = new("DA0008", "File-local class cannot be source-generated", "Class '{0}' is file-local, so its requests will be built using reflection instead of generated code", "Usage", DiagnosticSeverity.Info, isEnabledByDefault: true);
+
+        public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
+        [
+            PartialClassRule,
+            NestedClassNotAllowedRule,
+            PropertyNoGetterRule,
+            PropertyOrMethodNotInApiRequestRule,
+            PropertyOrMethodInaccessibleRule,
+            MethodReturnsVoidRule,
+            MethodHasParametersRule,
+            FileLocalClassRule
+        ];
 
         public override void Initialize(AnalysisContext context)
         {
@@ -48,6 +58,17 @@ namespace DragonFruit.Data.Roslyn
 
             if (classSymbol == null || !ApiRequestSourceGenerator.DerivesFrom(classSymbol, apiRequestType))
             {
+                return;
+            }
+
+            // file-local classes can't be extended by generated code, so marking them as partial wouldn't help
+            if (classSymbol.IsFileLocal)
+            {
+                if (!classSymbol.IsAbstract)
+                {
+                    context.ReportDiagnostic(Diagnostic.Create(FileLocalClassRule, classDeclarationNode.Identifier.GetLocation(), classDeclarationNode.Identifier.Text));
+                }
+
                 return;
             }
 

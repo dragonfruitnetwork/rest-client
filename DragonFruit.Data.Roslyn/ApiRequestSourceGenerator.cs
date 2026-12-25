@@ -135,6 +135,12 @@ namespace DragonFruit.Data.Roslyn
                 return null;
             }
 
+            // file-local types can't be extended from another file
+            if (classSymbol.IsFileLocal)
+            {
+                return null;
+            }
+
             // don't allow processing nested classes
             if (classSymbol.ContainingType != null)
             {

@@ -20,6 +20,7 @@ Because the source generator writes code that is written at compile time, additi
 
 - Classes must be marked with the `partial` keyword
 - Classes must not be nested within another class
+- Classes must not be file-local (`file class`). These can't be extended by generated code, so their requests are built using reflection instead (reported as `DA0008`)
 - Members cannot be marked as `private` or `internal` (only `public` and `protected` and `internal protected` are allowed)
 
 Additionally, if a library uses the source generator, it must be added to all consumers unless all requests are `sealed`.

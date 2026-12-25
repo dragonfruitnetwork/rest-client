@@ -70,6 +70,13 @@ namespace DragonFruit.Data.Roslyn.Tests
                 {
                     DiagnosticResult.CompilerError(ApiRequestAnalyzer.MethodHasParametersRule.Id).WithSpan(11, 19, 11, 25).WithArguments("UserId")
                 }
+            },
+            {
+                // DA0008: file-local class (reported instead of DA0001 as making the class partial won't fix it)
+                "DA0008.cs", new[]
+                {
+                    new DiagnosticResult(ApiRequestAnalyzer.FileLocalClassRule).WithSpan(8, 12, 8, 18).WithArguments("DA0008")
+                }
             }
         };
 
