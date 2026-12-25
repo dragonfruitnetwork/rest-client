@@ -2,7 +2,6 @@
 // Licensed under the MIT License. Please refer to the LICENSE file at the root of this project for details
 
 using System;
-using System.Globalization;
 using System.Text;
 using DragonFruit.Data.Requests;
 
@@ -12,7 +11,8 @@ namespace DragonFruit.Data.Converters
     {
         public static void WriteEnum<T>(StringBuilder destination, T value, EnumOption mode, string parameterName) where T : Enum
         {
-            destination.AppendFormat("{0}={1}&", parameterName, GetEnumValue(value, mode));
+            // flag combinations are written as "A, B", so the value needs escaping like any other
+            destination.Append(parameterName).Append('=').Append(Uri.EscapeDataString(GetEnumValue(value, mode))).Append('&');
         }
 
         public static string GetEnumValue<T>(T value, EnumOption mode) where T : Enum
@@ -20,7 +20,9 @@ namespace DragonFruit.Data.Converters
             switch (mode)
             {
                 case EnumOption.Numeric:
-                    return Convert.ToInt32(value, NumberFormatInfo.InvariantInfo).ToString();
+                    // ToString() converts underlying values to ints which can cause overflows
+                    // "D" formatter doesn't have this issue
+                    return value.ToString("D");
 
                 case EnumOption.StringLower:
                     return value.ToString().ToLowerInvariant();

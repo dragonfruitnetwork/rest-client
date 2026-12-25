@@ -18,8 +18,8 @@ namespace DragonFruit.Data.Tests
         [Theory]
         [InlineData(EnumOption.None, TestEnum.Option3, "Option3")]
         [InlineData(EnumOption.Numeric, TestEnum.Option1 | TestEnum.Option3, "3")]
-        [InlineData(EnumOption.StringLower, TestEnum.Option1 | TestEnum.Option3, "option1, option3")]
-        [InlineData(EnumOption.StringUpper, TestEnum.Option1 | TestEnum.Option3, "OPTION1, OPTION3")]
+        [InlineData(EnumOption.StringLower, TestEnum.Option1 | TestEnum.Option3, "option1%2C%20option3")]
+        [InlineData(EnumOption.StringUpper, TestEnum.Option1 | TestEnum.Option3, "OPTION1%2C%20OPTION3")]
         public void TestEnumConverter(EnumOption mode, TestEnum input, string expectedOutput)
         {
             var builder = new StringBuilder();
@@ -84,6 +84,43 @@ namespace DragonFruit.Data.Tests
 
             builder.Length--; // remove the trailing &
             Assert.Equal("user=test&user_id=494c0d6dad004a9d8c2d8f086c674a81&last_login=2020-01-01T00%3A00%3A00Z", builder.ToString());
+        }
+
+        [Theory]
+        [InlineData(LongEnum.AboveInt32, "4294967296")]
+        [InlineData(LongEnum.Negative, "-1")]
+        public void GetEnumValue_NumericOptionWithLongBackedEnum_ReturnsUnderlyingValue(LongEnum input, string expected)
+        {
+            var result = EnumConverter.GetEnumValue(input, EnumOption.Numeric);
+
+            Assert.Equal(expected, result);
+        }
+
+        [Fact]
+        public void GetEnumValue_NumericOptionWithUnsignedEnum_ReturnsUnderlyingValue()
+        {
+            var result = EnumConverter.GetEnumValue(UnsignedEnum.Max, EnumOption.Numeric);
+
+            Assert.Equal("4294967295", result);
+        }
+
+        [Fact]
+        public void GetEnumValue_FlagCombination_ReturnsUnescapedNames()
+        {
+            var result = EnumConverter.GetEnumValue(TestEnum.Option1 | TestEnum.Option3, EnumOption.None);
+
+            Assert.Equal("Option1, Option3", result);
+        }
+
+        public enum LongEnum : long
+        {
+            Negative = -1,
+            AboveInt32 = 4294967296
+        }
+
+        public enum UnsignedEnum : uint
+        {
+            Max = uint.MaxValue
         }
 
         [Flags]
