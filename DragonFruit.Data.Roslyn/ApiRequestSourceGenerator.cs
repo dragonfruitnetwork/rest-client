@@ -249,7 +249,7 @@ namespace DragonFruit.Data.Roslyn
                 }
 
                 // locate and add symbol metadata
-                foreach (var candidate in currentSymbol.GetMembers().Where(x => x is IPropertySymbol or IMethodSymbol { Parameters.Length: 0 }))
+                foreach (var candidate in currentSymbol.GetMembers().Where(IsSupportedMember))
                 {
                     if (candidate.GetAttributes().Any(x => IsDerivedAttribute(x, knownAttributes)))
                     {
@@ -397,6 +397,17 @@ namespace DragonFruit.Data.Roslyn
 
             return metadata;
         }
+
+        /// <summary>
+        /// Returns whether a member is something a value can be read from using a simple expression.
+        /// </summary>
+        private static bool IsSupportedMember(ISymbol member) => member switch
+        {
+            IPropertySymbol property => !property.IsIndexer && property.ExplicitInterfaceImplementations.IsEmpty,
+            IMethodSymbol method => method.MethodKind == MethodKind.Ordinary && !method.IsGenericMethod && method.Parameters.Length == 0,
+
+            _ => false
+        };
 
         /// <summary>
         /// Determines whether an attribute is a subclass of one of the attributes used to describe requests

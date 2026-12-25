@@ -1,6 +1,8 @@
 // DragonFruit.Data Copyright DragonFruit Network
 // Licensed under the MIT License. Please refer to the LICENSE file at the root of this project for details
 
+using System;
+using System.Net.Http;
 using System.Threading.Tasks;
 using DragonFruit.Data.Converters;
 using DragonFruit.Data.Requests;
@@ -67,6 +69,36 @@ namespace DragonFruit.Data.Tests
             using var message = ((IRequestBuilder)request).BuildRequest(null);
 
             Assert.Equal("first", await message.Content!.ReadAsStringAsync());
+        }
+
+        [Fact]
+        public void BuildRequest_KeywordStaticAndInheritedGenericMembers_IncludesEachValue()
+        {
+            var request = new AccessorShapesRequest();
+            string[] expected = ["keyword=k", "static_base=Int32", "static_method=s"];
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.Equal(expected, GetSortedQueryParameters(message));
+        }
+
+        [Fact]
+        public void BuildRequest_KeywordStaticAndInheritedGenericMembers_MatchesReflectionBuilder()
+        {
+            var request = new AccessorShapesRequest();
+
+            using var sourceGenMessage = ((IRequestBuilder)request).BuildRequest(null);
+            using var reflectionMessage = ReflectionRequestMessageBuilder.CreateHttpRequestMessage(request, null);
+
+            Assert.Equal(GetSortedQueryParameters(reflectionMessage), GetSortedQueryParameters(sourceGenMessage));
+        }
+
+        private static string[] GetSortedQueryParameters(HttpRequestMessage message)
+        {
+            var parameters = message.RequestUri!.Query.TrimStart('?').Split('&');
+
+            Array.Sort(parameters, StringComparer.Ordinal);
+            return parameters;
         }
     }
 }
