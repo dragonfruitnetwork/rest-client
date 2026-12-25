@@ -36,6 +36,8 @@ namespace DragonFruit.Data.Roslyn
             }
         ];
 
+        public static readonly DiagnosticDescriptor GenerationFailedRule = new("DA0009", "Request builder generation failed", "A request builder could not be generated for '{0}', so its requests will be built using reflection instead: {1}", "Usage", DiagnosticSeverity.Warning, isEnabledByDefault: true);
+
         public void Initialize(IncrementalGeneratorInitializationContext context)
         {
             var apiRequestDerivedClasses = context.SyntaxProvider.CreateSyntaxProvider(
@@ -54,6 +56,13 @@ namespace DragonFruit.Data.Roslyn
             }
 
             var httpContentSymbol = compilation.GetTypeByMetadataName(typeof(HttpContent).FullName);
+            var apiRequestSymbol = compilation.GetTypeByMetadataName(typeof(ApiRequest).FullName);
+
+            // nothing can be generated if the runtime library isn't referenced (or can't be resolved to a single type)
+            if (apiRequestSymbol == null)
+            {
+                return;
+            }
 
             // each partial declaration is returned (dedupe on type symbol)...
             var processedClasses = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
@@ -63,31 +72,48 @@ namespace DragonFruit.Data.Roslyn
 
             foreach (var classDeclaration in requestClasses.Distinct())
             {
-                var model = compilation.GetSemanticModel(classDeclaration.SyntaxTree, true);
-                var classSymbol = model.GetDeclaredSymbol(classDeclaration)!;
+                context.CancellationToken.ThrowIfCancellationRequested();
 
-                if (!processedClasses.Add(classSymbol))
+                try
                 {
-                    continue;
+                    var model = compilation.GetSemanticModel(classDeclaration.SyntaxTree, true);
+                    var classSymbol = model.GetDeclaredSymbol(classDeclaration);
+
+                    if (classSymbol == null || !processedClasses.Add(classSymbol))
+                    {
+                        continue;
+                    }
+
+                    var metadata = GetRequestSymbolMetadata(compilation, classSymbol);
+
+                    // the request uses something that can't be represented in generated code
+                    if (metadata == null)
+                    {
+                        continue;
+                    }
+
+                    // check if body is derived from httpcontent
+                    var requestBodyType = RequestBodyType.None;
+
+                    if (metadata.BodyProperty != null)
+                    {
+                        var isHttpContent = SymbolEqualityComparer.Default.Equals(metadata.BodyProperty.ReturnType, httpContentSymbol) || DerivesFrom(metadata.BodyProperty.ReturnType, httpContentSymbol);
+                        requestBodyType = isHttpContent ? RequestBodyType.CustomBodyDirect : RequestBodyType.CustomBodySerialized;
+                    }
+                    else if (metadata.Properties[ParameterType.Form].Any())
+                    {
+                        requestBodyType = metadata.FormBodyType == FormBodyType.Multipart ? RequestBodyType.FormMultipart : RequestBodyType.FormUriEncoded;
+                    }
+
+                    var requireNewKeyword = WillHideOtherMembers(classSymbol, apiRequestSymbol);
+                    var source = ApiRequestSourceBuilder.Build(classSymbol, metadata, requestBodyType, requireNewKeyword);
+
+                    context.AddSource(GetUniqueHintName(classSymbol, usedHintNames), source);
                 }
-
-                var metadata = GetRequestSymbolMetadata(compilation, classSymbol);
-
-                // check if body is derived from httpcontent
-                var requestBodyType = RequestBodyType.None;
-
-                if (metadata.BodyProperty != null)
+                catch (Exception e) when (e is not OperationCanceledException)
                 {
-                    var isHttpContent = metadata.BodyProperty.ReturnType.Equals(httpContentSymbol, SymbolEqualityComparer.Default) || DerivesFrom(metadata.BodyProperty.ReturnType, httpContentSymbol);
-                    requestBodyType = isHttpContent ? RequestBodyType.CustomBodyDirect : RequestBodyType.CustomBodySerialized;
+                    context.ReportDiagnostic(Diagnostic.Create(GenerationFailedRule, classDeclaration.Identifier.GetLocation(), classDeclaration.Identifier.Text, e.Message));
                 }
-                else if (metadata.Properties[ParameterType.Form].Any())
-                {
-                    requestBodyType = metadata.FormBodyType == FormBodyType.Multipart ? RequestBodyType.FormMultipart : RequestBodyType.FormUriEncoded;
-                }
-
-                var requireNewKeyword = WillHideOtherMembers(classSymbol, compilation.GetTypeByMetadataName(typeof(ApiRequest).FullName));
-                context.AddSource(GetUniqueHintName(classSymbol, usedHintNames), ApiRequestSourceBuilder.Build(classSymbol, metadata, requestBodyType, requireNewKeyword));
             }
         }
 
@@ -165,6 +191,7 @@ namespace DragonFruit.Data.Roslyn
         /// Collects information from classes regarding properties and methods decorated with <see cref="RequestParameterAttribute"/> and <see cref="RequestBodyAttribute"/> to use in source generation.
         /// Applies inheritance rules to ensure that candidates are not duplicated.
         /// </summary>
+        /// <returns>The metadata for the request, or <c>null</c> if the request can't be represented in generated code</returns>
         private static RequestSymbolMetadata GetRequestSymbolMetadata(Compilation compilation, INamedTypeSymbol symbol)
         {
             var metadata = new RequestSymbolMetadata
@@ -185,8 +212,20 @@ namespace DragonFruit.Data.Roslyn
 
             // create IEnumerable<KeyValuePair<string, string>> impl
             var stringTypeSymbol = compilation.GetSpecialType(SpecialType.System_String);
-            var constructedKeyValuePairTypeSymbol = compilation.GetTypeByMetadataName(typeof(KeyValuePair<,>).FullName)!.Construct(stringTypeSymbol, stringTypeSymbol);
-            var keyValuePairEnumerableTypeSymbol = compilation.GetTypeByMetadataName(typeof(IEnumerable<>).FullName)!.Construct(constructedKeyValuePairTypeSymbol);
+            var keyValuePairTypeSymbol = compilation.GetTypeByMetadataName(typeof(KeyValuePair<,>).FullName);
+            var genericEnumerableTypeSymbol = compilation.GetTypeByMetadataName(typeof(IEnumerable<>).FullName);
+
+            // types can fail to resolve if they're missing or defined in more than one referenced assembly
+            if (requestParameterAttribute == null || requestBodyAttribute == null || apiRequestBaseType == null || enumerableTypeSymbol == null || keyValuePairTypeSymbol == null || genericEnumerableTypeSymbol == null)
+            {
+                return null;
+            }
+
+            var constructedKeyValuePairTypeSymbol = keyValuePairTypeSymbol.Construct(stringTypeSymbol, stringTypeSymbol);
+            var keyValuePairEnumerableTypeSymbol = genericEnumerableTypeSymbol.Construct(constructedKeyValuePairTypeSymbol);
+
+            // attributes deriving from the built-in ones are only understood at runtime, so requests using them are left to the reflection-based builder
+            var knownAttributes = new[] { requestParameterAttribute, requestBodyAttribute, formBodyTypeAttribute, enumParameterAttribute, enumerableParameterAttribute };
 
             // track properties already visited
             var depth = 0;
@@ -196,18 +235,29 @@ namespace DragonFruit.Data.Roslyn
             do
             {
                 // check for body type attribute
-                var formBodyInfo = currentSymbol.GetAttributes().SingleOrDefault(x => x.AttributeClass?.Equals(formBodyTypeAttribute, SymbolEqualityComparer.Default) == true);
-
-                if (formBodyInfo != null)
+                if (currentSymbol.GetAttributes().Any(x => IsDerivedAttribute(x, knownAttributes)))
                 {
-                    metadata.FormBodyType ??= (FormBodyType)formBodyInfo.ConstructorArguments[0].Value!;
+                    return null;
+                }
+
+                var formBodyInfo = currentSymbol.GetAttributes().FirstOrDefault(x => x.AttributeClass?.Equals(formBodyTypeAttribute, SymbolEqualityComparer.Default) == true);
+
+                // attribute arguments are read defensively, as they can be missing or invalid while code is being written
+                if (formBodyInfo?.ConstructorArguments.FirstOrDefault().Value is int formBodyTypeValue)
+                {
+                    metadata.FormBodyType ??= (FormBodyType)formBodyTypeValue;
                 }
 
                 // locate and add symbol metadata
                 foreach (var candidate in currentSymbol.GetMembers().Where(x => x is IPropertySymbol or IMethodSymbol { Parameters.Length: 0 }))
                 {
-                    var parameterAttribute = candidate.GetAttributes().SingleOrDefault(x => x.AttributeClass?.Equals(requestParameterAttribute, SymbolEqualityComparer.Default) == true);
-                    var bodyAttribute = candidate.GetAttributes().SingleOrDefault(x => x.AttributeClass?.Equals(requestBodyAttribute, SymbolEqualityComparer.Default) == true);
+                    if (candidate.GetAttributes().Any(x => IsDerivedAttribute(x, knownAttributes)))
+                    {
+                        return null;
+                    }
+
+                    var parameterAttribute = candidate.GetAttributes().FirstOrDefault(x => x.AttributeClass?.Equals(requestParameterAttribute, SymbolEqualityComparer.Default) == true);
+                    var bodyAttribute = candidate.GetAttributes().FirstOrDefault(x => x.AttributeClass?.Equals(requestBodyAttribute, SymbolEqualityComparer.Default) == true);
 
                     // ensure properties overwritten using "new" are not processed twice
                     if ((parameterAttribute == null && bodyAttribute == null) || !consumedProperties.Add(candidate.MetadataName))
@@ -255,27 +305,34 @@ namespace DragonFruit.Data.Roslyn
                         continue;
                     }
 
-                    // check if value is decorated with RequestBodyAttribute
-                    if (bodyAttribute != null && metadata.BodyProperty == null)
+                    // check if value is decorated with RequestBodyAttribute (only the first body found is used)
+                    if (bodyAttribute != null)
                     {
-                        metadata.BodyProperty = new SymbolMetadata(candidate, returnType);
+                        metadata.BodyProperty ??= new SymbolMetadata(candidate, returnType);
                         continue;
                     }
 
                     SymbolMetadata symbolMetadata;
 
-                    var parameterType = (ParameterType)parameterAttribute.ConstructorArguments[0].Value!;
-                    var parameterName = (string)parameterAttribute.ConstructorArguments.ElementAtOrDefault(1).Value ?? candidate.Name;
+                    // skip parameters with a missing or unknown location
+                    var parameterArguments = parameterAttribute.ConstructorArguments;
+
+                    if (parameterArguments.Length == 0 || parameterArguments[0].Value is not int parameterTypeValue || !metadata.Properties.TryGetValue((ParameterType)parameterTypeValue, out var parameterList))
+                    {
+                        continue;
+                    }
+
+                    var parameterName = (parameterArguments.Length > 1 ? parameterArguments[1].Value as string : null) ?? candidate.Name;
 
                     // handle enums (including nullable enums)
                     var underlyingEnumType = GetUnderlyingEnumType(returnType);
                     if (underlyingEnumType != null)
                     {
-                        var enumOptions = candidate.GetAttributes().SingleOrDefault(x => x.AttributeClass?.Equals(enumParameterAttribute, SymbolEqualityComparer.Default) == true);
+                        var enumOptions = candidate.GetAttributes().FirstOrDefault(x => x.AttributeClass?.Equals(enumParameterAttribute, SymbolEqualityComparer.Default) == true);
 
                         symbolMetadata = new EnumSymbolMetadata(candidate, returnType, parameterName)
                         {
-                            EnumOption = enumOptions != null ? (EnumOption)enumOptions.ConstructorArguments.ElementAt(0).Value : EnumOption.None
+                            EnumOption = enumOptions?.ConstructorArguments.FirstOrDefault().Value is int enumOptionValue ? (EnumOption)enumOptionValue : EnumOption.None
                         };
                     }
                     // string (IEnumerable<char>)
@@ -284,7 +341,7 @@ namespace DragonFruit.Data.Roslyn
                         symbolMetadata = new ParameterSymbolMetadata(candidate, returnType, parameterName);
                     }
                     // Stream
-                    else if (streamTypeSymbol.Equals(returnType, SymbolEqualityComparer.Default) || DerivesFrom(returnType, streamTypeSymbol))
+                    else if (SymbolEqualityComparer.Default.Equals(returnType, streamTypeSymbol) || DerivesFrom(returnType, streamTypeSymbol))
                     {
                         symbolMetadata = new ParameterSymbolMetadata(candidate, returnType, parameterName, RequestSymbolType.Stream);
                     }
@@ -306,12 +363,13 @@ namespace DragonFruit.Data.Roslyn
                             // IEnumerable
                             case true:
                             {
-                                var enumerableOptions = candidate.GetAttributes().SingleOrDefault(x => x.AttributeClass?.Equals(enumerableParameterAttribute, SymbolEqualityComparer.Default) == true);
+                                var enumerableOptions = candidate.GetAttributes().FirstOrDefault(x => x.AttributeClass?.Equals(enumerableParameterAttribute, SymbolEqualityComparer.Default) == true);
+                                var enumerableArguments = enumerableOptions?.ConstructorArguments ?? ImmutableArray<TypedConstant>.Empty;
 
                                 symbolMetadata = new EnumerableSymbolMetadata(candidate, returnType, parameterName)
                                 {
-                                    Separator = (string)enumerableOptions?.ConstructorArguments.ElementAtOrDefault(1).Value ?? EnumerableConverter.DefaultSeparator,
-                                    EnumerableOption = enumerableOptions != null ? (EnumerableOption)enumerableOptions.ConstructorArguments.ElementAt(0).Value : EnumerableConverter.DefaultOption
+                                    Separator = (enumerableArguments.Length > 1 ? enumerableArguments[1].Value as string : null) ?? EnumerableConverter.DefaultSeparator,
+                                    EnumerableOption = enumerableArguments.Length > 0 && enumerableArguments[0].Value is int enumerableOptionValue ? (EnumerableOption)enumerableOptionValue : EnumerableConverter.DefaultOption
                                 };
                                 break;
                             }
@@ -323,7 +381,7 @@ namespace DragonFruit.Data.Roslyn
                     }
 
                     symbolMetadata.Depth = depth;
-                    metadata.Properties[parameterType].Add(symbolMetadata);
+                    parameterList.Add(symbolMetadata);
                 }
 
                 // get derived class from currentSymbol
@@ -338,6 +396,14 @@ namespace DragonFruit.Data.Roslyn
             }
 
             return metadata;
+        }
+
+        /// <summary>
+        /// Determines whether an attribute is a subclass of one of the attributes used to describe requests
+        /// </summary>
+        private static bool IsDerivedAttribute(AttributeData attribute, INamedTypeSymbol[] knownAttributes)
+        {
+            return attribute.AttributeClass != null && knownAttributes.Any(x => x != null && DerivesFrom(attribute.AttributeClass, x));
         }
 
         /// <summary>

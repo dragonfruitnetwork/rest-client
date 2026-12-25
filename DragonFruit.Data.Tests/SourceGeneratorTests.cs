@@ -1,6 +1,8 @@
 // DragonFruit.Data Copyright DragonFruit Network
 // Licensed under the MIT License. Please refer to the LICENSE file at the root of this project for details
 
+using System.Threading.Tasks;
+using DragonFruit.Data.Converters;
 using DragonFruit.Data.Requests;
 using DragonFruit.Data.Tests.Requests;
 using Xunit;
@@ -37,6 +39,34 @@ namespace DragonFruit.Data.Tests
             using var message = ((IRequestBuilder)request).BuildRequest(null);
 
             Assert.Equal("?first=1&second=2", message.RequestUri!.Query);
+        }
+
+        [Fact]
+        public void DerivedAttributeRequest_SourceGeneration_IsSkipped()
+        {
+            ApiRequest request = new DerivedAttributeRequest();
+
+            Assert.IsNotAssignableFrom<IRequestBuilder>(request);
+        }
+
+        [Fact]
+        public void CreateHttpRequestMessage_DerivedAttribute_IncludesParameter()
+        {
+            var request = new DerivedAttributeRequest();
+
+            using var message = ReflectionRequestMessageBuilder.CreateHttpRequestMessage(request, null);
+
+            Assert.Equal("?derived=value", message.RequestUri!.Query);
+        }
+
+        [Fact]
+        public async Task BuildRequest_MultipleBodies_UsesFirstBody()
+        {
+            var request = new MultipleBodyRequest();
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.Equal("first", await message.Content!.ReadAsStringAsync());
         }
     }
 }
