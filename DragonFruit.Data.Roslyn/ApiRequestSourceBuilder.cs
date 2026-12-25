@@ -2,6 +2,7 @@
 // Licensed under the MIT License. Please refer to the LICENSE file at the root of this project for details
 
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using DragonFruit.Data.Requests;
@@ -32,6 +33,8 @@ internal static class ApiRequestSourceBuilder
         SyntaxFactory.UsingDirective(SyntaxFactory.ParseName("DragonFruit.Data.Requests"))
     ];
 
+    private const string KeyValuePairEnumerableType = "global::System.Collections.Generic.IEnumerable<global::System.Collections.Generic.KeyValuePair<string, string>>";
+
     public static SourceText Build(INamedTypeSymbol classSymbol, RequestSymbolMetadata metadata, RequestBodyType requestBodyType, bool requireNewKeyword = false)
     {
         // classes are partial by default
@@ -59,7 +62,11 @@ internal static class ApiRequestSourceBuilder
 
         // create a new UriBuilder called uriBuilder pulling in the uri from this.RequestPath
         var methodBodyBuilder = new CodeBlockBuilder();
-        var buildQueryString = metadata.Properties[ParameterType.Query].Any();
+        var queryParameters = metadata.Properties[ParameterType.Query].OfType<ParameterSymbolMetadata>().ToList();
+        var buildQueryString = queryParameters.Count > 0;
+
+        // each member is read once into a numbered local, so getters and methods aren't run more than once per request
+        var localCounter = 0;
 
         // process queries
         if (buildQueryString)
@@ -67,7 +74,7 @@ internal static class ApiRequestSourceBuilder
             methodBodyBuilder.AddCode("var uriBuilder = new global::System.Text.StringBuilder(this.RequestPath);").AddEmptyLine();
             methodBodyBuilder.AddCode("var queryBuilder = new global::System.Text.StringBuilder();").AddEmptyLine().AddEmptyLine();
 
-            WriteUriQueryBuilder(methodBodyBuilder, metadata.Properties[ParameterType.Query].OfType<ParameterSymbolMetadata>(), "queryBuilder");
+            WriteUriQueryBuilder(methodBodyBuilder, queryParameters, "queryBuilder", ref localCounter);
 
             methodBodyBuilder.AddEmptyLine().AddEmptyLine();
             methodBodyBuilder.AddCode(new IfBuilder().SetCondition("queryBuilder.Length > 0")
@@ -96,99 +103,57 @@ internal static class ApiRequestSourceBuilder
 
             case RequestBodyType.FormUriEncoded:
                 methodBodyBuilder.AddCode("var formContentBuilder = new global::System.Text.StringBuilder();").AddEmptyLine();
-                WriteUriQueryBuilder(methodBodyBuilder, metadata.Properties[ParameterType.Form].OfType<ParameterSymbolMetadata>(), "formContentBuilder");
+                WriteUriQueryBuilder(methodBodyBuilder, metadata.Properties[ParameterType.Form].OfType<ParameterSymbolMetadata>(), "formContentBuilder", ref localCounter);
 
                 methodBodyBuilder.AddCode(new IfBuilder().SetCondition("formContentBuilder.Length > 0").AddCode("formContentBuilder.Length--;"));
                 methodBodyBuilder.AddCode("request.Content = new global::System.Net.Http.StringContent(formContentBuilder.ToString(), global::System.Text.Encoding.UTF8, \"application/x-www-form-urlencoded\");");
                 break;
 
             case RequestBodyType.FormMultipart:
-                methodBodyBuilder.AddCode("var multipartContent = new global::System.Net.Http.MultipartFormDataContent();");
-
-                int counter = 0;
+                methodBodyBuilder.AddCode("var multipartContent = new global::System.Net.Http.MultipartFormDataContent();").AddEmptyLine();
 
                 foreach (var symbol in metadata.Properties[ParameterType.Form].OfType<ParameterSymbolMetadata>())
                 {
-                    string variableName;
+                    var local = DeclareLocal(methodBodyBuilder, symbol, ref localCounter);
+                    var value = GetValue(symbol, local);
+                    var name = Literal(symbol.ParameterName);
+
+                    string statement;
 
                     switch (symbol.Type)
                     {
                         case RequestSymbolType.ByteArray:
-                        {
-                            variableName = $"ba{++counter}";
-                            methodBodyBuilder.AddCode($"var {variableName} = {symbol.Accessor};");
-                            methodBodyBuilder.AddCode(new IfBuilder().SetCondition($"{variableName} != null").AddCode($"multipartContent.Add(new global::System.Net.Http.ByteArrayContent({variableName}), \"{symbol.ParameterName}\");"));
+                            statement = $"multipartContent.Add(new global::System.Net.Http.ByteArrayContent({value}), {name});";
                             break;
-                        }
 
                         case RequestSymbolType.Stream:
-                        {
-                            variableName = $"st{++counter}";
-                            methodBodyBuilder.AddCode($"var {variableName} = {symbol.Accessor};");
-                            methodBodyBuilder.AddCode(new IfBuilder().SetCondition($"{variableName} != null").AddCode($"multipartContent.Add(new global::System.Net.Http.StreamContent({variableName}), \"{symbol.ParameterName}\");"));
+                            statement = $"multipartContent.Add(new global::System.Net.Http.StreamContent({value}), {name});";
                             break;
-                        }
 
                         case RequestSymbolType.Enum when symbol is EnumSymbolMetadata enumSymbol:
-                        {
-                            // use .Value for nullable enums to unwrap the Nullable<T>
-                            var enumAccessor = symbol.Nullable ? $"{symbol.Accessor}.Value" : symbol.Accessor;
-                            var line = $"multipartContent.Add(new global::System.Net.Http.StringContent(global::DragonFruit.Data.Converters.EnumConverter.GetEnumValue({enumAccessor}, global::DragonFruit.Data.Requests.EnumOption.{enumSymbol.EnumOption})), \"{symbol.ParameterName}\");";
-
-                            if (symbol.Nullable)
-                            {
-                                methodBodyBuilder.AddCode(new IfBuilder().SetCondition($"{symbol.Accessor} != null").AddCode(line));
-                            }
-                            else
-                            {
-                                methodBodyBuilder.AddCode(line);
-                            }
-
+                            statement = $"multipartContent.Add(new global::System.Net.Http.StringContent(global::DragonFruit.Data.Converters.EnumConverter.GetEnumValue({value}, {EnumOptionOf(enumSymbol.EnumOption)})), {name});";
                             break;
-                        }
 
                         case RequestSymbolType.Enumerable when symbol is EnumerableSymbolMetadata enumerableSymbol:
-                        {
                             if (enumerableSymbol.IsByteArray)
                             {
                                 goto case RequestSymbolType.ByteArray;
                             }
 
-                            var enumerableBlock = new ForEachBuilder()
-                                                  .SetLoopHeader($"var item in global::DragonFruit.Data.Converters.EnumerableConverter.GetPairs({symbol.Accessor}, global::DragonFruit.Data.Requests.EnumerableOption.{enumerableSymbol.EnumerableOption}, \"{symbol.ParameterName}\", \"{enumerableSymbol.Separator}\")")
-                                                  .AddCode("multipartContent.Add(new global::System.Net.Http.StringContent(item.Value), item.Key);");
-
-                            methodBodyBuilder.AddCode(new IfBuilder().SetCondition($"{symbol.Accessor} != null").AddCode(enumerableBlock));
+                            statement = $"foreach (var item in {GetPairsCall(enumerableSymbol, value, enumerableSymbol.EnumerableOption)}) {{ multipartContent.Add(new global::System.Net.Http.StringContent(item.Value), item.Key); }}";
                             break;
-                        }
 
                         case RequestSymbolType.KeyValuePair:
-                        {
-                            var keyValuePairBlock = new ForEachBuilder()
-                                                    .SetLoopHeader($"var item in (global::System.Collections.Generic.IEnumerable<global::System.Collections.Generic.KeyValuePair<string, string>>){symbol.Accessor}")
-                                                    .AddCode("multipartContent.Add(new global::System.Net.Http.StringContent(item.Value), item.Key);");
-
-                            methodBodyBuilder.AddCode(new IfBuilder().SetCondition($"{symbol.Accessor} != null").AddCode(keyValuePairBlock));
+                            // pairs without a value are skipped, in the same way as a parameter without a value
+                            statement = $"foreach (var item in ({KeyValuePairEnumerableType}){value}) {{ if (item.Value != null) {{ multipartContent.Add(new global::System.Net.Http.StringContent(item.Value), item.Key); }} }}";
                             break;
-                        }
 
                         default:
-                        {
-                            var value = symbol.ReturnType.SpecialType == SpecialType.System_String ? symbol.Accessor : $"{symbol.Accessor}.ToString()";
-                            var line = $"multipartContent.Add(new global::System.Net.Http.StringContent({value}), \"{symbol.ParameterName}\");";
-
-                            if (symbol.Nullable)
-                            {
-                                methodBodyBuilder.AddCode(new IfBuilder().SetCondition($"{symbol.Accessor} != null").AddCode(line));
-                            }
-                            else
-                            {
-                                methodBodyBuilder.AddCode(line);
-                            }
-
+                            statement = $"multipartContent.Add(new global::System.Net.Http.StringContent({GetText(symbol, local)}), {name});";
                             break;
-                        }
                     }
+
+                    methodBodyBuilder.AddCode(Guard(symbol, local, statement)).AddEmptyLine();
                 }
 
                 methodBodyBuilder.AddCode("request.Content = multipartContent;");
@@ -202,49 +167,20 @@ internal static class ApiRequestSourceBuilder
 
             foreach (var symbol in metadata.Properties[ParameterType.Header].OfType<ParameterSymbolMetadata>())
             {
-                var headerHandler = new IfBuilder().SetCondition($"{symbol.Accessor} != null");
+                var local = DeclareLocal(methodBodyBuilder, symbol, ref localCounter);
+                var value = GetValue(symbol, local);
+                var name = Literal(symbol.ParameterName);
 
-                switch (symbol)
+                var statement = symbol switch
                 {
-                    case EnumerableSymbolMetadata enumerableSymbol:
-                        headerHandler.AddCode(new ForEachBuilder().SetLoopHeader($"var kvp in global::DragonFruit.Data.Converters.EnumerableConverter.GetPairs({symbol.Accessor}, global::DragonFruit.Data.Requests.EnumerableOption.{enumerableSymbol.EnumerableOption}, \"{symbol.ParameterName}\", \"{enumerableSymbol.Separator}\")")
-                                                                  .AddCode("request.Headers.Add(kvp.Key, kvp.Value);"));
-                        break;
+                    EnumerableSymbolMetadata enumerableSymbol => $"foreach (var kvp in {GetPairsCall(enumerableSymbol, value, GetHeaderOption(enumerableSymbol.EnumerableOption))}) {{ request.Headers.Add(kvp.Key, kvp.Value); }}",
+                    KeyValuePairSymbolMetadata => $"foreach (var kvp in ({KeyValuePairEnumerableType}){value}) {{ request.Headers.Add(kvp.Key, kvp.Value); }}",
+                    EnumSymbolMetadata enumSymbol => $"request.Headers.Add({name}, global::DragonFruit.Data.Converters.EnumConverter.GetEnumValue({value}, {EnumOptionOf(enumSymbol.EnumOption)}));",
 
-                    case KeyValuePairSymbolMetadata:
-                        headerHandler.AddCode(new ForEachBuilder().SetLoopHeader($"var kvp in (global::System.Collections.Generic.IEnumerable<global::System.Collections.Generic.KeyValuePair<string, string>>){symbol.Accessor}")
-                                                                  .AddCode("request.Headers.Add(kvp.Key, kvp.Value);"));
-                        break;
+                    _ => $"request.Headers.Add({name}, {GetText(symbol, local)});"
+                };
 
-                    // enums are the only thing here that may/may not be nullable
-                    case EnumSymbolMetadata enumSymbol:
-                        // use .Value for nullable enums to unwrap the Nullable<T>
-                        var headerEnumAccessor = symbol.Nullable ? $"{symbol.Accessor}.Value" : symbol.Accessor;
-                        var enumBlock = $"request.Headers.Add(\"{symbol.ParameterName}\", global::DragonFruit.Data.Converters.EnumConverter.GetEnumValue({headerEnumAccessor}, global::DragonFruit.Data.Requests.EnumOption.{enumSymbol.EnumOption}));";
-
-                        if (symbol.Nullable)
-                        {
-                            headerHandler.AddCode(enumBlock);
-                            break;
-                        }
-
-                        methodBodyBuilder.AddCode(enumBlock);
-                        continue;
-
-                    default:
-                        var block = $"request.Headers.Add(\"{symbol.ParameterName}\", {symbol.Accessor}.ToString());";
-
-                        if (symbol.Nullable)
-                        {
-                            headerHandler.AddCode(block);
-                            break;
-                        }
-
-                        methodBodyBuilder.AddCode(block);
-                        break;
-                }
-
-                methodBodyBuilder.AddCode(headerHandler).AddEmptyLine();
+                methodBodyBuilder.AddCode(Guard(symbol, local, statement)).AddEmptyLine();
             }
         }
 
@@ -262,7 +198,6 @@ internal static class ApiRequestSourceBuilder
         // add class with generated code annotation added to method (not class)
         var tree = CSharpSyntaxTree.ParseText(SourceText.From(code.ToString()));
         var classNode = tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>().Single();
-        var ns = SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName(classSymbol.ContainingNamespace.ToDisplayString()));
 
         if (requireNewKeyword)
         {
@@ -272,36 +207,90 @@ internal static class ApiRequestSourceBuilder
             classNode = classNode.ReplaceNode(method, method.WithModifiers(newModifiers));
         }
 
-        return SyntaxFactory.CompilationUnit()
-                            .AddUsings(DefaultUsingStatements)
-                            .AddMembers(ns.AddMembers(classNode))
-                            .NormalizeWhitespace()
-                            .WithLeadingTrivia(AutoGeneratedComment) // needs to go at the bottom to ensure it's put at the top of the file
-                            .GetText(Encoding.UTF8);
+        var compilationUnit = SyntaxFactory.CompilationUnit().AddUsings(DefaultUsingStatements);
+
+        // classes outside of a namespace are added directly, as the global namespace can't be declared
+        compilationUnit = classSymbol.ContainingNamespace.IsGlobalNamespace
+            ? compilationUnit.AddMembers(classNode)
+            : compilationUnit.AddMembers(SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName(classSymbol.ContainingNamespace.ToDisplayString())).AddMembers(classNode));
+
+        return compilationUnit.NormalizeWhitespace()
+                              .WithLeadingTrivia(AutoGeneratedComment) // needs to go at the bottom to ensure it's put at the top of the file
+                              .GetText(Encoding.UTF8);
     }
 
-    private static void WriteUriQueryBuilder(CodeBlockBuilder builder, IEnumerable<ParameterSymbolMetadata> symbols, string builderName)
+    private static void WriteUriQueryBuilder(CodeBlockBuilder builder, IEnumerable<ParameterSymbolMetadata> symbols, string builderName, ref int localCounter)
     {
-        foreach (var querySymbol in symbols)
+        foreach (var symbol in symbols)
         {
-            // use .Value for nullable enums to unwrap the Nullable<T>
-            var codeBlock = querySymbol switch
-            {
-                EnumerableSymbolMetadata enumerableSymbol => $"global::DragonFruit.Data.Converters.EnumerableConverter.WriteEnumerable({builderName}, {querySymbol.Accessor}, global::DragonFruit.Data.Requests.EnumerableOption.{enumerableSymbol.EnumerableOption}, \"{querySymbol.ParameterName}\", \"{enumerableSymbol.Separator}\");",
-                EnumSymbolMetadata enumSymbol => $"global::DragonFruit.Data.Converters.EnumConverter.WriteEnum({builderName}, {(querySymbol.Nullable ? $"{querySymbol.Accessor}.Value" : querySymbol.Accessor)}, global::DragonFruit.Data.Requests.EnumOption.{enumSymbol.EnumOption}, \"{querySymbol.ParameterName}\");",
-                KeyValuePairSymbolMetadata => $"global::DragonFruit.Data.Converters.KeyValuePairConverter.WriteKeyValuePairs({builderName}, {querySymbol.Accessor});",
+            var local = DeclareLocal(builder, symbol, ref localCounter);
+            var value = GetValue(symbol, local);
+            var name = Literal(symbol.ParameterName);
 
-                _ => $"{builderName}.AppendFormat(\"{{0}}={{1}}&\", \"{querySymbol.ParameterName}\", global::System.Uri.EscapeDataString({querySymbol.Accessor}.ToString()));"
+            var statement = symbol switch
+            {
+                EnumerableSymbolMetadata enumerableSymbol => $"global::DragonFruit.Data.Converters.EnumerableConverter.WriteEnumerable({builderName}, {value}, {EnumerableOptionOf(enumerableSymbol.EnumerableOption)}, {name}, {Literal(enumerableSymbol.Separator)});",
+                EnumSymbolMetadata enumSymbol => $"global::DragonFruit.Data.Converters.EnumConverter.WriteEnum({builderName}, {value}, {EnumOptionOf(enumSymbol.EnumOption)}, {name});",
+                KeyValuePairSymbolMetadata => $"global::DragonFruit.Data.Converters.KeyValuePairConverter.WriteKeyValuePairs({builderName}, {value});",
+
+                _ => $"{builderName}.Append({Literal(symbol.ParameterName + "=")}).Append(global::System.Uri.EscapeDataString({GetText(symbol, local)})).Append('&');"
             };
 
-            if (querySymbol.Nullable)
-            {
-                builder.AddCode(new IfBuilder().SetCondition($"{querySymbol.Accessor} != null").AddCode(codeBlock)).AddEmptyLine();
-            }
-            else
-            {
-                builder.AddCode(codeBlock).AddEmptyLine();
-            }
+            builder.AddCode(Guard(symbol, local, statement)).AddEmptyLine();
         }
+    }
+
+    private static string DeclareLocal(CodeBlockBuilder builder, SymbolMetadata symbol, ref int localCounter)
+    {
+        var local = $"p{(++localCounter).ToString(CultureInfo.InvariantCulture)}";
+        builder.AddCode($"var {local} = {symbol.Accessor};");
+
+        return local;
+    }
+
+    private static string GetValue(SymbolMetadata symbol, string local)
+    {
+        return symbol.IsNullableValueType ? $"{local}.Value" : local;
+    }
+
+    private static string GetText(SymbolMetadata symbol, string local)
+    {
+        if (symbol.ReturnType.SpecialType == SpecialType.System_String)
+        {
+            return local;
+        }
+
+        return $"global::System.Convert.ToString((object){GetValue(symbol, local)}, global::System.Globalization.CultureInfo.InvariantCulture)";
+    }
+
+    private static string Guard(SymbolMetadata symbol, string local, string statement)
+    {
+        return symbol.Nullable ? $"if ({local} != null) {{ {statement} }}" : statement;
+    }
+
+    private static string Literal(string value)
+    {
+        return SymbolDisplay.FormatLiteral(value ?? string.Empty, true);
+    }
+
+    // options are written as casts from their numeric value
+    private static string EnumOptionOf(EnumOption option)
+    {
+        return $"(global::DragonFruit.Data.Requests.EnumOption)({((int)option).ToString(CultureInfo.InvariantCulture)})";
+    }
+
+    private static string EnumerableOptionOf(EnumerableOption option)
+    {
+        return $"(global::DragonFruit.Data.Requests.EnumerableOption)({((int)option).ToString(CultureInfo.InvariantCulture)})";
+    }
+
+    private static string GetPairsCall(EnumerableSymbolMetadata symbol, string value, EnumerableOption option)
+    {
+        return $"global::DragonFruit.Data.Converters.EnumerableConverter.GetPairs({value}, {EnumerableOptionOf(option)}, {Literal(symbol.ParameterName)}, {Literal(symbol.Separator)})";
+    }
+
+    private static EnumerableOption GetHeaderOption(EnumerableOption option)
+    {
+        return option is EnumerableOption.Indexed or EnumerableOption.Unordered ? EnumerableOption.Recursive : option;
     }
 }

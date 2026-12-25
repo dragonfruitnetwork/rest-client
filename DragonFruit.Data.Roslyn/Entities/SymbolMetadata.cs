@@ -30,6 +30,8 @@ namespace DragonFruit.Data.Roslyn.Entities
             }
         }
 
-        public bool Nullable => ReturnType.IsReferenceType || (ReturnType.IsValueType && ReturnType.NullableAnnotation == NullableAnnotation.Annotated);
+        public bool IsNullableValueType => ReturnType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+
+        public bool Nullable => !ReturnType.IsValueType || IsNullableValueType;
     }
 }

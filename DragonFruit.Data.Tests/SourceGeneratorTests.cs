@@ -2,6 +2,8 @@
 // Licensed under the MIT License. Please refer to the LICENSE file at the root of this project for details
 
 using System;
+using System.Globalization;
+using System.Linq;
 using System.Net.Http;
 using System.Threading.Tasks;
 using DragonFruit.Data.Converters;
@@ -134,6 +136,124 @@ namespace DragonFruit.Data.Tests
             using var message = ((IRequestBuilder)request).BuildRequest(null);
 
             Assert.Equal(expected, GetSortedQueryParameters(message));
+        }
+
+        [Fact]
+        public void BuildRequest_ClassInGlobalNamespace_BuildsRequest()
+        {
+            var request = new GlobalNamespaceRequest();
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.Equal("?scope=global", message.RequestUri!.Query);
+        }
+
+        [Fact]
+        public void BuildRequest_ParameterNameWithQuoteAndBackslash_WritesNameUnchanged()
+        {
+            var request = new EscapedNameRequest();
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.Equal("https://example.com?na\"me\\=v", message.RequestUri!.OriginalString);
+        }
+
+        [Fact]
+        public void BuildRequest_NullableReferenceValue_ReadsValueOnce()
+        {
+            var request = new CountedReadRequest();
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.Equal(1, request.ReadCount);
+        }
+
+        [Fact]
+        public void BuildRequest_StructHeaderValue_WritesTextForm()
+        {
+            var request = new ValueTypeHeaderRequest();
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.Equal("token", message.Headers.GetValues("X-Token").Single());
+        }
+
+        [Fact]
+        public void BuildRequest_NullableValueTypeWithoutValue_OmitsHeader()
+        {
+            var request = new ValueTypeHeaderRequest { Optional = null };
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.False(message.Headers.Contains("X-Optional"));
+        }
+
+        [Fact]
+        public void BuildRequest_NullableValueTypeWithValue_WritesUnderlyingValue()
+        {
+            var request = new ValueTypeHeaderRequest { Optional = 7 };
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.Equal("7", message.Headers.GetValues("X-Optional").Single());
+        }
+
+        [Fact]
+        public void BuildRequest_NonInvariantCulture_FormatsNumbersUsingInvariantCulture()
+        {
+            var request = new ValueTypeHeaderRequest();
+            var originalCulture = CultureInfo.CurrentCulture;
+            HttpRequestMessage message;
+
+            try
+            {
+                // german uses a comma as the decimal separator
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+                message = ((IRequestBuilder)request).BuildRequest(null);
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = originalCulture;
+            }
+
+            using (message)
+            {
+                Assert.Equal("1.5", message.Headers.GetValues("X-Ratio").Single());
+            }
+        }
+
+        [Fact]
+        public void CreateHttpRequestMessage_NonInvariantCulture_FormatsNumbersUsingInvariantCulture()
+        {
+            var request = new ValueTypeHeaderRequest();
+            var originalCulture = CultureInfo.CurrentCulture;
+            HttpRequestMessage message;
+
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+                message = ReflectionRequestMessageBuilder.CreateHttpRequestMessage(request, null);
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = originalCulture;
+            }
+
+            using (message)
+            {
+                Assert.Equal("1.5", message.Headers.GetValues("X-Ratio").Single());
+            }
+        }
+
+        [Fact]
+        public void BuildRequest_IndexedListInHeader_SendsRepeatedHeader()
+        {
+            var request = new IndexedHeaderRequest();
+            string[] expected = ["first value", "second"];
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.Equal(expected, message.Headers.GetValues("X-Tag"));
         }
 
         private static string[] GetSortedQueryParameters(HttpRequestMessage message)
