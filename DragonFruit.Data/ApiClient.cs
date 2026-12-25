@@ -122,7 +122,7 @@ namespace DragonFruit.Data
         public Task<T> PerformAsync<T>(string url, CancellationToken cancellationToken = default) where T : class
         {
             var serializer = Serializers.Resolve<T>(DataDirection.In);
-            var requestMessage = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
+            var requestMessage = ApplyVersionDefaults(new HttpRequestMessage(HttpMethod.Get, new Uri(url)));
 
             requestMessage.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(serializer.ContentType));
 
@@ -138,7 +138,7 @@ namespace DragonFruit.Data
         public async Task<T> PerformAsync<T>(ApiRequest request, CancellationToken cancellationToken = default) where T : class
         {
             var serializer = Serializers.Resolve<T>(DataDirection.In);
-            var requestMessage = await BuildRequest(request, serializer.ContentType).ConfigureAwait(false);
+            var requestMessage = ApplyVersionDefaults(await BuildRequest(request, serializer.ContentType).ConfigureAwait(false));
 
             return await PerformAsyncInternal<T>(requestMessage, serializer, cancellationToken).ConfigureAwait(false);
         }
@@ -165,7 +165,7 @@ namespace DragonFruit.Data
         /// </summary>
         public Task<HttpResponseMessage> PerformAsync(string url, CancellationToken cancellationToken = default)
         {
-            return PerformAsync(new HttpRequestMessage(HttpMethod.Get, url), cancellationToken);
+            return PerformAsync(ApplyVersionDefaults(new HttpRequestMessage(HttpMethod.Get, url)), cancellationToken);
         }
 
         /// <summary>
@@ -173,7 +173,7 @@ namespace DragonFruit.Data
         /// </summary>
         public async Task<HttpResponseMessage> PerformAsync(ApiRequest request, CancellationToken cancellationToken = default)
         {
-            var requestMessage = await BuildRequest(request, "*/*").ConfigureAwait(false);
+            var requestMessage = ApplyVersionDefaults(await BuildRequest(request, "*/*").ConfigureAwait(false));
             return await PerformAsync(requestMessage, cancellationToken).ConfigureAwait(false);
         }
 
@@ -202,7 +202,7 @@ namespace DragonFruit.Data
         /// <param name="cancellationToken">(Optional) cancellation request</param>
         public async Task<HttpStatusCode> PerformDownload(ApiRequest request, Stream destination, IProgress<(long, long?)>? progress = null, bool truncate = true, bool safe = false, CancellationToken cancellationToken = default)
         {
-            using var requestMessage = await BuildRequest(request, "*/*").ConfigureAwait(false);
+            using var requestMessage = ApplyVersionDefaults(await BuildRequest(request, "*/*").ConfigureAwait(false));
             return await PerformDownload(requestMessage, destination, progress, truncate, safe, cancellationToken).ConfigureAwait(false);
         }
 
@@ -408,6 +408,21 @@ namespace DragonFruit.Data
 
             var requestMessage = (request as IRequestBuilder)?.BuildRequest(Serializers) ?? ReflectionRequestMessageBuilder.CreateHttpRequestMessage(request, Serializers);
             requestMessage.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(expectedContentType));
+
+            return requestMessage;
+        }
+
+        /// <summary>
+        /// Applies the HTTP version settings of the underlying <see cref="HttpClient"/> to the provided <see cref="requestMessage"/>
+        /// </summary>
+        private HttpRequestMessage ApplyVersionDefaults(HttpRequestMessage requestMessage)
+        {
+#if !NETSTANDARD2_0
+            var client = Client;
+
+            requestMessage.Version = client.DefaultRequestVersion;
+            requestMessage.VersionPolicy = client.DefaultVersionPolicy;
+#endif
 
             return requestMessage;
         }

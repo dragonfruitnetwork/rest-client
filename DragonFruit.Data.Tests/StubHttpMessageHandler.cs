@@ -10,8 +10,15 @@ namespace DragonFruit.Data.Tests
 {
     internal sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
+        /// <summary>
+        /// The <see cref="HttpVersionPolicy"/> of the last request received
+        /// </summary>
+        public HttpVersionPolicy? LastRequestVersionPolicy { get; private set; }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            LastRequestVersionPolicy = request.VersionPolicy;
+
             return Task.FromResult(responder(request));
         }
     }
