@@ -10,6 +10,9 @@ namespace DragonFruit.Data.Roslyn.Enums
         FormMultipart = 1,
         FormUriEncoded = 2,
         CustomBodyDirect = 3,
-        CustomBodySerialized = 4
+        CustomBodySerialized = 4,
+        CustomBodyStream = 5,
+        CustomBodyByteArray = 6,
+        CustomBodyRuntimeChecked = 7
     }
 }

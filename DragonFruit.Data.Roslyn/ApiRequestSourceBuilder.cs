@@ -101,6 +101,30 @@ internal static class ApiRequestSourceBuilder
                                                          .AddCode("request.Content = serializerResolver.Resolve(requestContentData.GetType(), global::DragonFruit.Data.Serializers.DataDirection.Out).Serialize(requestContentData);"));
                 break;
 
+            case RequestBodyType.CustomBodyStream:
+                methodBodyBuilder.AddCode($"var requestContentData = {metadata.BodyProperty.Accessor};");
+                methodBodyBuilder.AddCode("if (requestContentData != null) { request.Content = new global::System.Net.Http.StreamContent(requestContentData); }");
+                break;
+
+            case RequestBodyType.CustomBodyByteArray:
+                methodBodyBuilder.AddCode($"var requestContentData = {metadata.BodyProperty.Accessor};");
+                methodBodyBuilder.AddCode("if (requestContentData != null) { request.Content = new global::System.Net.Http.ByteArrayContent(requestContentData); }");
+                break;
+
+            case RequestBodyType.CustomBodyRuntimeChecked:
+            {
+                // serializers only accept reference types, so values that aren't known to be one are passed as the (boxed) object
+                var serializedValue = metadata.BodyProperty.ReturnType.IsReferenceType ? "requestContentData" : "bodyObject";
+
+                methodBodyBuilder.AddCode($"var requestContentData = {metadata.BodyProperty.Accessor};");
+                methodBodyBuilder.AddCode("object bodyObject = requestContentData;");
+                methodBodyBuilder.AddCode("if (bodyObject is global::System.Net.Http.HttpContent bodyContent) { request.Content = bodyContent; }");
+                methodBodyBuilder.AddCode("else if (bodyObject is global::System.IO.Stream bodyStream) { request.Content = new global::System.Net.Http.StreamContent(bodyStream); }");
+                methodBodyBuilder.AddCode("else if (bodyObject is byte[] bodyBytes) { request.Content = new global::System.Net.Http.ByteArrayContent(bodyBytes); }");
+                methodBodyBuilder.AddCode($"else if (bodyObject != null) {{ request.Content = serializerResolver.Resolve(bodyObject.GetType(), global::DragonFruit.Data.Serializers.DataDirection.Out).Serialize({serializedValue}); }}");
+                break;
+            }
+
             case RequestBodyType.FormUriEncoded:
                 methodBodyBuilder.AddCode("var formContentBuilder = new global::System.Text.StringBuilder();").AddEmptyLine();
                 WriteUriQueryBuilder(methodBodyBuilder, metadata.Properties[ParameterType.Form].OfType<ParameterSymbolMetadata>(), "formContentBuilder", ref localCounter);

@@ -22,20 +22,6 @@ namespace DragonFruit.Data.Roslyn
     [Generator(LanguageNames.CSharp)]
     public class ApiRequestSourceGenerator : IIncrementalGenerator
     {
-        private static readonly HashSet<SpecialType> SupportedCollectionTypes =
-        [
-            ..new[]
-            {
-                SpecialType.System_Array,
-                SpecialType.System_Collections_IEnumerable,
-                SpecialType.System_Collections_Generic_IList_T,
-                SpecialType.System_Collections_Generic_ICollection_T,
-                SpecialType.System_Collections_Generic_IEnumerable_T,
-                SpecialType.System_Collections_Generic_IReadOnlyList_T,
-                SpecialType.System_Collections_Generic_IReadOnlyCollection_T
-            }
-        ];
-
         public static readonly DiagnosticDescriptor GenerationFailedRule = new("DA0009", "Request builder generation failed", "A request builder could not be generated for '{0}', so its requests will be built using reflection instead: {1}", "Usage", DiagnosticSeverity.Warning, isEnabledByDefault: true);
 
         public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -56,6 +42,7 @@ namespace DragonFruit.Data.Roslyn
             }
 
             var httpContentSymbol = compilation.GetTypeByMetadataName(typeof(HttpContent).FullName);
+            var streamSymbol = compilation.GetTypeByMetadataName(typeof(Stream).FullName);
             var apiRequestSymbol = compilation.GetTypeByMetadataName(typeof(ApiRequest).FullName);
 
             // nothing can be generated if the runtime library isn't referenced (or can't be resolved to a single type)
@@ -97,8 +84,7 @@ namespace DragonFruit.Data.Roslyn
 
                     if (metadata.BodyProperty != null)
                     {
-                        var isHttpContent = SymbolEqualityComparer.Default.Equals(metadata.BodyProperty.ReturnType, httpContentSymbol) || DerivesFrom(metadata.BodyProperty.ReturnType, httpContentSymbol);
-                        requestBodyType = isHttpContent ? RequestBodyType.CustomBodyDirect : RequestBodyType.CustomBodySerialized;
+                        requestBodyType = GetCustomBodyType(metadata.BodyProperty.ReturnType, httpContentSymbol, streamSymbol);
                     }
                     else if (metadata.Properties[ParameterType.Form].Any())
                     {
@@ -115,6 +101,36 @@ namespace DragonFruit.Data.Roslyn
                     context.ReportDiagnostic(Diagnostic.Create(GenerationFailedRule, classDeclaration.Identifier.GetLocation(), classDeclaration.Identifier.Text, e.Message));
                 }
             }
+        }
+
+        /// <summary>
+        /// Determines how the body of a request should be written, based on the type the member is declared as
+        /// </summary>
+        private static RequestBodyType GetCustomBodyType(ITypeSymbol bodyType, ITypeSymbol httpContentSymbol, ITypeSymbol streamSymbol)
+        {
+            if (SymbolEqualityComparer.Default.Equals(bodyType, httpContentSymbol) || DerivesFrom(bodyType, httpContentSymbol))
+            {
+                return RequestBodyType.CustomBodyDirect;
+            }
+
+            if (SymbolEqualityComparer.Default.Equals(bodyType, streamSymbol) || DerivesFrom(bodyType, streamSymbol))
+            {
+                return RequestBodyType.CustomBodyStream;
+            }
+
+            if (bodyType is IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Byte })
+            {
+                return RequestBodyType.CustomBodyByteArray;
+            }
+
+            // classes (other than object) and arrays can only ever hold something that needs serializing
+            if (bodyType.TypeKind == TypeKind.Array || (bodyType.TypeKind == TypeKind.Class && bodyType.SpecialType != SpecialType.System_Object))
+            {
+                return RequestBodyType.CustomBodySerialized;
+            }
+
+            // everything else (object, interfaces, type parameters and value types) is checked when the request is built
+            return RequestBodyType.CustomBodyRuntimeChecked;
         }
 
         /// <summary>
@@ -313,9 +329,13 @@ namespace DragonFruit.Data.Roslyn
 
                     var parameterName = (parameterArguments.Length > 1 ? parameterArguments[1].Value as string : null) ?? candidate.Name;
 
+                    // values wrapped in Nullable<T> are classified using the type they hold
+                    var valueType = returnType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments.Length: 1 } nullableType
+                        ? nullableType.TypeArguments[0]
+                        : returnType;
+
                     // handle enums (including nullable enums)
-                    var underlyingEnumType = GetUnderlyingEnumType(returnType);
-                    if (underlyingEnumType != null)
+                    if (valueType.TypeKind == TypeKind.Enum)
                     {
                         var enumOptions = candidate.GetAttributes().FirstOrDefault(x => x.AttributeClass?.Equals(enumParameterAttribute, SymbolEqualityComparer.Default) == true);
 
@@ -325,48 +345,35 @@ namespace DragonFruit.Data.Roslyn
                         };
                     }
                     // string (IEnumerable<char>)
-                    else if (returnType.SpecialType == SpecialType.System_String)
+                    else if (valueType.SpecialType == SpecialType.System_String)
                     {
                         symbolMetadata = new ParameterSymbolMetadata(candidate, returnType, parameterName);
                     }
                     // Stream
-                    else if (SymbolEqualityComparer.Default.Equals(returnType, streamTypeSymbol) || DerivesFrom(returnType, streamTypeSymbol))
+                    else if (SymbolEqualityComparer.Default.Equals(valueType, streamTypeSymbol) || DerivesFrom(valueType, streamTypeSymbol))
                     {
                         symbolMetadata = new ParameterSymbolMetadata(candidate, returnType, parameterName, RequestSymbolType.Stream);
                     }
+                    // IEnumerable<KeyValuePair<string, string>>
+                    else if (IsOrImplements(valueType, keyValuePairEnumerableTypeSymbol))
+                    {
+                        symbolMetadata = new KeyValuePairSymbolMetadata(candidate, returnType, parameterName);
+                    }
+                    // IEnumerable (including byte[], which is only treated differently when used in a multipart form)
+                    else if (IsOrImplements(valueType, enumerableTypeSymbol))
+                    {
+                        var enumerableOptions = candidate.GetAttributes().FirstOrDefault(x => x.AttributeClass?.Equals(enumerableParameterAttribute, SymbolEqualityComparer.Default) == true);
+                        var enumerableArguments = enumerableOptions?.ConstructorArguments ?? ImmutableArray<TypedConstant>.Empty;
+
+                        symbolMetadata = new EnumerableSymbolMetadata(candidate, returnType, parameterName)
+                        {
+                            Separator = (enumerableArguments.Length > 1 ? enumerableArguments[1].Value as string : null) ?? EnumerableConverter.DefaultSeparator,
+                            EnumerableOption = enumerableArguments.Length > 0 && enumerableArguments[0].Value is int enumerableOptionValue ? (EnumerableOption)enumerableOptionValue : EnumerableConverter.DefaultOption
+                        };
+                    }
                     else
                     {
-                        // other enumerable types (and default)
-                        switch (SupportedCollectionTypes.Contains(returnType.SpecialType) || returnType.AllInterfaces.Any(x => x.Equals(enumerableTypeSymbol, SymbolEqualityComparer.Default)))
-                        {
-                            // byte[]
-                            case true when returnType is IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Byte }:
-                                symbolMetadata = new ParameterSymbolMetadata(candidate, returnType, parameterName, RequestSymbolType.ByteArray);
-                                break;
-
-                            // IEnumerable<KeyValuePair<string, string>>
-                            case true when returnType.AllInterfaces.Any(x => x.Equals(keyValuePairEnumerableTypeSymbol, SymbolEqualityComparer.Default)):
-                                symbolMetadata = new KeyValuePairSymbolMetadata(candidate, returnType, parameterName);
-                                break;
-
-                            // IEnumerable
-                            case true:
-                            {
-                                var enumerableOptions = candidate.GetAttributes().FirstOrDefault(x => x.AttributeClass?.Equals(enumerableParameterAttribute, SymbolEqualityComparer.Default) == true);
-                                var enumerableArguments = enumerableOptions?.ConstructorArguments ?? ImmutableArray<TypedConstant>.Empty;
-
-                                symbolMetadata = new EnumerableSymbolMetadata(candidate, returnType, parameterName)
-                                {
-                                    Separator = (enumerableArguments.Length > 1 ? enumerableArguments[1].Value as string : null) ?? EnumerableConverter.DefaultSeparator,
-                                    EnumerableOption = enumerableArguments.Length > 0 && enumerableArguments[0].Value is int enumerableOptionValue ? (EnumerableOption)enumerableOptionValue : EnumerableConverter.DefaultOption
-                                };
-                                break;
-                            }
-
-                            default:
-                                symbolMetadata = new ParameterSymbolMetadata(candidate, returnType, parameterName);
-                                break;
-                        }
+                        symbolMetadata = new ParameterSymbolMetadata(candidate, returnType, parameterName);
                     }
 
                     symbolMetadata.Depth = depth;
@@ -440,30 +447,12 @@ namespace DragonFruit.Data.Roslyn
         }
 
         /// <summary>
-        /// Gets the underlying enum type from a type symbol.
-        /// If the type is an enum, returns the type itself.
-        /// If the type is <see cref="Nullable{T}"/> where T is an enum, returns T.
-        /// Otherwise, returns null.
+        /// Determines whether a type is, or implements, an interface.
+        /// The type itself needs checking because the interfaces of a type don't include the type (i.e. a property declared as IEnumerable).
         /// </summary>
-        /// <param name="type">The <see cref="ITypeSymbol"/> to check</param>
-        /// <returns>The underlying enum type, or null if not an enum</returns>
-        private static ITypeSymbol GetUnderlyingEnumType(ITypeSymbol type)
+        private static bool IsOrImplements(ITypeSymbol type, ITypeSymbol interfaceType)
         {
-            // direct enum check
-            if (type.TypeKind == TypeKind.Enum)
-            {
-                return type;
-            }
-
-            // nullable enum check (Nullable<T> where T is an enum)
-            if (type is INamedTypeSymbol { IsGenericType: true } namedType &&
-                namedType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
-                namedType.TypeArguments[0].TypeKind == TypeKind.Enum)
-            {
-                return namedType.TypeArguments[0];
-            }
-
-            return null;
+            return SymbolEqualityComparer.Default.Equals(type, interfaceType) || type.AllInterfaces.Any(x => SymbolEqualityComparer.Default.Equals(x, interfaceType));
         }
 
         /// <summary>

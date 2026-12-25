@@ -256,6 +256,57 @@ namespace DragonFruit.Data.Tests
             Assert.Equal(expected, message.Headers.GetValues("X-Tag"));
         }
 
+        [Fact]
+        public void BuildRequest_PropertyDeclaredAsKeyValuePairEnumerable_WritesEachPair()
+        {
+            var request = new CollectionShapesRequest();
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.StartsWith("?a=1&b=2&", message.RequestUri!.Query);
+        }
+
+        [Fact]
+        public void BuildRequest_ByteArrayInQuery_WritesEachByte()
+        {
+            var request = new CollectionShapesRequest();
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.Contains("bytes=1,2", message.RequestUri!.Query);
+        }
+
+        [Fact]
+        public void BuildRequest_NullableStructCollectionWithValue_WritesEachItem()
+        {
+            var request = new CollectionShapesRequest();
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.EndsWith("ids=3,4", message.RequestUri!.Query);
+        }
+
+        [Fact]
+        public void BuildRequest_NullableStructCollectionWithoutValue_OmitsParameter()
+        {
+            var request = new CollectionShapesRequest { Ids = null };
+
+            using var message = ((IRequestBuilder)request).BuildRequest(null);
+
+            Assert.DoesNotContain("ids=", message.RequestUri!.Query);
+        }
+
+        [Fact]
+        public void BuildRequest_CollectionShapes_MatchesReflectionBuilder()
+        {
+            var request = new CollectionShapesRequest();
+
+            using var sourceGenMessage = ((IRequestBuilder)request).BuildRequest(null);
+            using var reflectionMessage = ReflectionRequestMessageBuilder.CreateHttpRequestMessage(request, null);
+
+            Assert.Equal(reflectionMessage.RequestUri!.Query, sourceGenMessage.RequestUri!.Query);
+        }
+
         private static string[] GetSortedQueryParameters(HttpRequestMessage message)
         {
             var parameters = message.RequestUri!.Query.TrimStart('?').Split('&');
