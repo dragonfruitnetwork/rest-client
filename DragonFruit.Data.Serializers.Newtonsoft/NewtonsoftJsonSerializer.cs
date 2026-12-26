@@ -48,9 +48,9 @@ namespace DragonFruit.Data.Serializers.Newtonsoft
         /// </summary>
         public static void RegisterDefaults()
         {
-            SerializerResolver.Register<JArray, ApiJsonSerializer>();
-            SerializerResolver.Register<JToken, ApiJsonSerializer>();
-            SerializerResolver.Register<JObject, ApiJsonSerializer>();
+            SerializerResolver.Register<JArray, NewtonsoftJsonSerializer>();
+            SerializerResolver.Register<JToken, NewtonsoftJsonSerializer>();
+            SerializerResolver.Register<JObject, NewtonsoftJsonSerializer>();
         }
     }
 }
